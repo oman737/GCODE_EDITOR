@@ -1,0 +1,25 @@
+{
+  "name": "mill-check",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local CNC milling toolpath viewer and material removal simulator (VMC / HMC, Fanuc-style code)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "samples": "vite-node scripts/write-samples.ts"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-node": "^6.0.0",
+    "vitest": "^5.1.2"
+  }
+}
