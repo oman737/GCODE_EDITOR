@@ -1,0 +1,317 @@
+import './style.css';
+import { h, download, pickFiles, toast } from './dom';
+import { CodeView } from './codeView';
+import { Viewport, type Section } from './viewport';
+import { toolColor, CRASH } from './colors';
+import { fmt, panel, TABS, unit, type Tab } from './panels';
+import type { Ctx, Issue, What } from './state';
+import { interpret } from '../core/interpreter';
+import { tipInTable } from '../core/kinematics';
+import { bounds } from '../core/mesh';
+import { moveB, PathGeometry, type Filter } from '../core/path';
+import { deserialize, emptyProject, placedFixture, placedPart, placedStock, serialize, type Project } from '../core/project';
+import { checkTravel } from '../core/travel';
+import { norm360, type SourceFile } from '../core/types';
+import { SAMPLES } from '../samples';
+
+const STORE = 'mill-check-project';
+const SPEEDS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
+const newFilter = (): Filter => ({ tools: new Set(), ops: new Set(), wcs: new Set(), bs: new Set(), rapids: true, feeds: true });
+
+class App implements Ctx {
+  p: Project = emptyProject();
+  res = interpret({ files: [], machine: this.p.machine, offsets: this.p.offsets, tools: this.p.tools });
+  geo = new PathGeometry([], [], this.p.machine);
+  filter = newFilter();
+  inch = false;
+  travel: Issue[] = [];
+  simIssues: Issue[] = [];
+  selTool = 1;
+  sim: Ctx['sim'] = { on: false, ready: false, error: '', stockVolume: 0, volume: 0, done: false, warnings: [] };
+  compare: Ctx['compare'] = { on: false, busy: false, result: null };
+  show: Ctx['show'] = { path: true, onTop: true, stock: true, part: false, fixture: true, tool: true, table: true, zeros: true, machineView: false };
+
+  private view = new Viewport();
+  private code = new CodeView(l => this.gotoLine(this.file, l));
+  private tab: Tab = 'Checks';
+  private file = 0;
+  private t = 0;
+  private playing = false;
+  private speed = 10;
+  private curMove = -1;
+  private section: Section = { on: false, axis: 'x', at: 0, flip: false };
+  private timer: Record<string, number> = {};
+  private el!: Record<'files' | 'dro' | 'tabs' | 'side' | 'status' | 'time' | 'note' | 'sect' | 'simstate' | 'play' | 'simbtn' | 'center' | 'unit', HTMLElement>;
+  private tl!: HTMLCanvasElement;
+
+  constructor() {
+    this.build();
+    this.view.onPick = (m, tau) => { this.pause(); const mv = this.geo.moves[m]; this.seek(mv.t0 + mv.dt * tau, m); };
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(STORE); } catch { /* storage blocked: start empty */ }
+    if (stored) try { this.p = deserialize(stored); this.selTool = this.p.tools[0]?.num ?? 0; } catch { /* unreadable autosave: start empty */ }
+    this.reparse(); this.statics(); this.view.look('iso'); this.showChanged();
+    let last = performance.now();
+    const loop = (now: number) => { requestAnimationFrame(loop); const dt = Math.min(0.1, (now - last) / 1000); last = now; if (this.playing) this.tick(dt); };
+    requestAnimationFrame(loop);
+  }
+
+  // ------------------------------------------------------------------ layout
+  private build() {
+    const e = {} as App['el'];
+    const btn = (label: string, on: () => void, cls = '', title?: string) => h('button', { class: cls, onclick: on, title }, label);
+    const sample = h('select', { 'aria-label': 'Open a sample' }, h('option', { value: '' }, 'Samples'), ...SAMPLES.map((s, i) => h('option', { value: i }, s.name)));
+    sample.onchange = () => { if (sample.value !== '') this.load(SAMPLES[+sample.value].make()); sample.value = ''; };
+    const top = h('header', {}, h('h1', {}, 'Mill Check'),
+      btn('Open program', async () => this.openFiles(await pickFiles('.nc,.tap,.txt,.cnc,.ngc,.eia,.min,.mpf,.ptp,*', true)), 'main', 'Several files may be chosen; the first is the main program, the others are searched for subprograms'),
+      sample, btn('Open project', async () => { const [f] = await pickFiles('.json'); if (f) this.openProject(await f.text()); }),
+      btn('Save project', () => download('mill-check-project.json', serialize(this.p), 'application/json'), '', 'Program, setup, tools, offsets and STL files in one file on your disk'),
+      e.unit = btn('Show inch', () => { this.inch = !this.inch; this.el.unit.textContent = this.inch ? 'Show mm' : 'Show inch'; this.render(); this.drawDro(); this.drawSection(); }),
+      h('span', { class: 'gap' }), e.simbtn = btn('Cutting simulation: off', () => this.setSim(!this.sim.on)), e.status = h('button', { class: 'status', onclick: () => this.setTab('Checks') }));
+    const left = h('section', { class: 'left' }, e.files = h('div', { class: 'files', role: 'tablist' }), this.code.el, e.dro = h('div', { class: 'dro' }));
+    const views = h('div', { class: 'seg' }, ...(['iso', 'top', 'front', 'right', 'fit'] as const).map(v => btn({ iso: 'Iso', top: 'Top', front: 'Front', right: 'Right', fit: 'Fit' }[v], () => this.view.look(v))));
+    const center = h('main', { class: 'center' }, this.view.el, h('div', { class: 'vtools' }, views, e.sect = h('div', { class: 'sect' })), e.note = h('div', {}));
+    const side = h('section', { class: 'side' }, e.tabs = h('div', { class: 'tabs', role: 'tablist' }), e.side = h('div', { class: 'panel' }));
+    this.tl = h('canvas');
+    const tl = h('div', { class: 'tl', tabIndex: 0, role: 'slider', 'aria-label': 'Timeline', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 0 }, this.tl);
+    const sp = h('select', { 'aria-label': 'Playback speed' }, ...SPEEDS.map(s => h('option', { value: s, selected: s === this.speed }, `${s}× speed`)));
+    sp.onchange = () => { this.speed = +sp.value; };
+    const bar = h('footer', {}, h('div', { class: 'seg' }, btn('⏮', () => { this.pause(); this.seek(0, 0); }, '', 'Start (Home)'), btn('◀', () => this.step(-1), '', 'Previous move (left arrow)'),
+      e.play = btn('▶', () => this.toggle(), '', 'Play or pause (space)'), btn('▶|', () => this.step(1), '', 'Next move (right arrow)'), btn('⏭', () => { this.pause(); this.seek(this.res.totalTime); }, '', 'End (End)')),
+      sp, tl, e.time = h('div', { class: 'time' }), e.simstate = h('div', { class: 'simstate' }));
+    document.getElementById('app')!.append(top, left, center, side, bar);
+    e.center = center; this.el = e;
+    const drag = (ev: PointerEvent) => { const r = tl.getBoundingClientRect(); this.seek(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * this.res.totalTime); };
+    tl.addEventListener('pointerdown', ev => { this.pause(); tl.setPointerCapture(ev.pointerId); drag(ev); });
+    tl.addEventListener('pointermove', ev => { if (tl.hasPointerCapture(ev.pointerId)) drag(ev); });
+    new ResizeObserver(() => this.drawTimeline()).observe(tl);
+    window.addEventListener('keydown', ev => {
+      if ((ev.target as HTMLElement).closest('input, select, textarea')) return;
+      const k = ev.key, act = k === ' ' && !(ev.target as HTMLElement).closest('button') ? () => this.toggle() : k === 'ArrowRight' ? () => this.step(1) : k === 'ArrowLeft' ? () => this.step(-1) : k === 'Home' ? () => this.seek(0, 0) : k === 'End' ? () => this.seek(this.res.totalTime) : null;
+      if (act) { ev.preventDefault(); act(); }
+    });
+    for (const n of ['dragover', 'dragleave', 'drop'] as const) document.body.addEventListener(n, ev => {
+      ev.preventDefault(); center.classList.toggle('drop', n === 'dragover');
+      if (n === 'drop') this.openFiles([...ev.dataTransfer?.files ?? []]);
+    });
+    this.drawSection();
+  }
+  private setTab(t: Tab) { this.tab = t; this.render(); }
+  render() {
+    const y = this.el.side.scrollTop, same = this.el.side.dataset.tab === this.tab;
+    this.el.tabs.replaceChildren(...TABS.map(t => h('button', { role: 'tab', 'aria-selected': t === this.tab ? 'true' : 'false', onclick: () => this.setTab(t) }, t)));
+    const n = panel(this.tab, this); n.dataset.tab = this.tab;
+    this.el.side.replaceWith(n); this.el.side = n;
+    if (same) n.scrollTop = y;
+    this.drawStatus();
+  }
+  private drawStatus() {
+    const bad = this.res.diagnostics.filter(d => d.severity === 'error' || d.severity === 'unsupported').length + new Set([...this.travel, ...this.simIssues].map(i => i.type + i.file + ':' + i.line)).size;
+    const warn = this.res.diagnostics.filter(d => d.severity === 'warning').length, s = this.el.status;
+    s.className = 'status ' + (bad ? 'bad' : warn ? 'warn' : 'good');
+    s.textContent = !this.p.files.length ? 'No program' : bad ? `${bad} problem${bad > 1 ? 's' : ''}` : warn ? `${warn} warning${warn > 1 ? 's' : ''}` : 'No problems found';
+    this.el.simbtn.textContent = `Cutting simulation: ${this.sim.on ? 'on' : 'off'}`; this.el.simbtn.className = this.sim.on ? 'on' : '';
+    const first = this.res.moves.find(m => m.unverified);
+    this.el.note.replaceChildren(
+      ...(first ? [h('div', { class: 'note bad' }, `Not trustworthy from line ${first.line}: an earlier block was not executed. `, h('button', { onclick: () => this.setTab('Checks') }, 'See why'))] : []),
+      h('div', { class: 'note' }, 'Not a substitute for a dry run. ', h('button', { onclick: () => this.setTab('Not checked') }, 'What this does not check')));
+  }
+  private drawSection() {
+    const s = this.section, k = 'xyz'.indexOf(s.axis), st = placedStock(this.p), b = st ? bounds(st) : { min: [-100, -100, -100], max: [100, 100, 100] };
+    const lo = b.min[k] - 1, hi = b.max[k] + 1;
+    const apply = () => this.view.setSection(s);
+    if (!s.on) { this.el.sect.replaceChildren(h('button', { onclick: () => { s.on = true; s.at = (lo + hi) / 2; this.drawSection(); } }, 'Section view')); apply(); return; }
+    const out = h('output', {}, fmt(s.at, this, 2)), r = h('input', { type: 'range', min: String(lo), max: String(hi), step: String((hi - lo) / 500), 'aria-label': 'Section position' });
+    r.value = String(s.at); r.oninput = () => { s.at = +r.value; out.textContent = fmt(s.at, this, 2); apply(); };
+    const ax = h('select', { 'aria-label': 'Section axis' }, ...(['x', 'y', 'z'] as const).map(a => h('option', { value: a, selected: a === s.axis }, `Section ${a.toUpperCase()}`)));
+    ax.onchange = () => { s.axis = ax.value as 'x'; const i = 'xyz'.indexOf(s.axis); s.at = (b.min[i] + b.max[i]) / 2; this.drawSection(); };
+    this.el.sect.replaceChildren(ax, r, out, h('button', { onclick: () => { s.flip = !s.flip; apply(); } }, 'Flip'), h('button', { onclick: () => { s.on = false; this.drawSection(); } }, 'Close'));
+    apply();
+  }
+
+  // ------------------------------------------------------------------ files
+  private async openFiles(files: File[]) {
+    if (!files.length) return;
+    const nc: SourceFile[] = [];
+    for (const f of files) {
+      if (/\.stl$/i.test(f.name)) { toast('Load STL files from the Stock tab, so it is clear what each one is', true); continue; }
+      const text = await f.text();
+      if (/\.json$/i.test(f.name)) { this.openProject(text); return; }
+      if (text.includes('\u0000')) { toast(`${f.name} is not a text file`, true); continue; }
+      nc.push({ name: f.name, text });
+    }
+    if (nc.length) { this.p.files = nc; this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit'); }
+  }
+  private openProject(text: string) { try { this.load(deserialize(text)); } catch (e) { toast((e as Error).message, true); } }
+  private load(p: Project) {
+    this.pause(); this.p = p; this.file = 0; this.t = 0; this.filter = newFilter(); this.selTool = p.tools[0]?.num ?? 0; this.compare = { on: false, busy: false, result: null };
+    this.section.on = false;
+    this.reparse(); this.statics(); this.drawSection(); this.view.look('iso'); this.render();
+  }
+  private save() {
+    clearTimeout(this.timer.save);
+    this.timer.save = window.setTimeout(() => { try { localStorage.setItem(STORE, serialize(this.p, false)); } catch { /* too large or blocked: Save project still works */ } }, 500);
+  }
+
+  // ------------------------------------------------------------------ rebuilds
+  changed(what: What) {
+    clearTimeout(this.timer[what]);
+    this.timer[what] = window.setTimeout(() => {
+      if (what === 'program') { this.reparse(); if (this.tab === 'Checks' || this.tab === 'Show') this.render(); else this.drawStatus(); }
+      else if (what === 'statics') { this.statics(); this.drawSection(); if (this.tab === 'Stock') this.render(); }
+      this.resetSim();
+    }, 120);
+    this.save();
+  }
+  private reparse() {
+    const p = this.p;
+    this.res = interpret({ files: p.files, machine: p.machine, offsets: p.offsets, tools: p.tools });
+    this.geo = new PathGeometry(this.res.moves, p.tools, p.machine);
+    this.travel = checkTravel(this.res.moves, p.machine).map(i => {
+      const m = this.res.moves[i.move];
+      return { type: 'Over-travel', move: i.move, file: m.file, line: m.line, message: `${i.axis} reaches ${fmt(i.value, this)}, limit ${fmt(i.limit, this)} ${unit(this)} (machine)` };
+    });
+    this.el.files.replaceChildren(...(p.files.length ? p.files.map((f, i) => h('button', { role: 'tab', 'aria-selected': i === this.file ? 'true' : 'false', onclick: () => this.showFile(i) }, f.name)) : [h('span', { class: 'empty' }, 'Open a program or drop it here.')]));
+    this.code.setText(p.files[this.file]?.text ?? '');
+    this.marks();
+    this.view.setMachine(p.machine);
+    this.view.setPath(this.geo, this.filter, n => toolColor(n, p.tools));
+    this.zeros();
+    this.t = Math.min(this.t, this.res.totalTime); this.curMove = -1;
+    this.resetSim(); this.seek(this.t); this.drawTimeline(); this.drawStatus(); this.save();
+  }
+  private zeros() {
+    const seen = new Map<string, { name: string; at: [number, number, number]; b: number }>(), { offsets: o, machine: m } = this.p;
+    for (const mv of this.res.moves) {
+      const b = moveB(mv);
+      if (mv.kind !== 'feed' || seen.has(mv.wcs + b) || seen.size > 24) continue;
+      const w = o[mv.wcs], e = o.EXT;
+      seen.set(mv.wcs + b, { name: mv.wcs + (m.type === 'HMC' ? ` B${b}` : ''), b, at: tipInTable({ x: w.x + e.x, y: w.y + e.y, z: w.z + e.z, b }, 0, m) });
+    }
+    this.view.setZeros([...seen.values()]);
+  }
+  private statics() {
+    this.view.setStatic('stock', placedStock(this.p)); this.view.setStatic('part', placedPart(this.p)); this.view.setStatic('fixture', placedFixture(this.p));
+    this.resetSim(); this.showChanged(); this.save();
+  }
+  private marks() {
+    const iss = new Map<number, string>();
+    for (const i of [...this.travel, ...this.simIssues]) if (i.file === this.file) iss.set(i.line, (iss.get(i.line) ? iss.get(i.line) + '\n' : '') + `${i.type}: ${i.message}`);
+    this.code.setMarks(this.res.diagnostics.filter(d => d.file === this.file), iss);
+  }
+  private showFile(i: number) {
+    if (i === this.file) return;
+    this.file = i; this.code.setText(this.p.files[i].text); this.marks();
+    [...this.el.files.children].forEach((b, k) => b.setAttribute('aria-selected', k === i ? 'true' : 'false'));
+  }
+  filterChanged() { this.view.setPath(this.geo, this.filter, n => toolColor(n, this.p.tools)); }
+  showChanged() {
+    const s = this.show;
+    this.view.show('path', s.path); this.view.pathOnTop(s.onTop); this.view.show('part', s.part); this.view.show('fixture', s.fixture); this.view.show('tool', s.tool); this.view.show('table', s.table); this.view.show('zeros', s.zeros);
+    this.view.show('stock', s.stock && !this.sim.on); this.view.show('chunks', s.stock && this.sim.on);
+    this.view.machineView = s.machineView; this.drawTool();
+  }
+
+  // ------------------------------------------------------------------ playback
+  goto(file: number, line: number, move?: number) {
+    this.showFile(file);
+    if (move !== undefined) { this.pause(); const m = this.geo.moves[move]; this.seek(m.t0 + m.dt, move); } else this.gotoLine(file, line);
+  }
+  private gotoLine(file: number, line: number) {
+    this.pause();
+    const i = this.geo.moves.findIndex(m => m.file === file && m.line === line);
+    if (i >= 0) this.seek(this.geo.moves[i].t0 + this.geo.moves[i].dt, i); else this.code.setCurrent(line);
+  }
+  private toggle() {
+    if (this.playing) return this.pause();
+    if (!this.res.moves.length) return;
+    if (this.t >= this.res.totalTime - 1e-6) this.seek(0, 0);
+    this.playing = true; this.el.play.textContent = '❚❚';
+  }
+  private pause() { this.playing = false; if (this.el) this.el.play.textContent = '▶'; }
+  private tick(dt: number) {
+    const t = this.t + dt * this.speed;
+    if (t >= this.res.totalTime) { this.seek(this.res.totalTime); this.pause(); } else this.seek(t);
+  }
+  private step(d: 1 | -1) {
+    this.pause();
+    const n = this.geo.moves.length; if (!n) return;
+    const m = this.geo.moves[this.curMove], end = m.t0 + m.dt;
+    let i = this.curMove;
+    if (d === 1) i = this.t < end - 1e-9 ? i : Math.min(n - 1, i + 1); else i = Math.max(0, i - 1);
+    this.seek(this.geo.moves[i].t0 + this.geo.moves[i].dt, i);
+  }
+  /** move pins the current move where several share the same instant. */
+  private seek(t: number, move?: number) {
+    this.t = Math.min(this.res.totalTime, Math.max(0, t));
+    const i = this.geo.moves.length ? move ?? this.geo.moveAt(this.t) : -1;
+    if (i !== this.curMove) {
+      this.curMove = i;
+      if (i >= 0) { const m = this.geo.moves[i]; this.showFile(m.file); this.code.setCurrent(m.line); }
+      this.view.highlight(i >= 0 ? i : null);
+    }
+    this.drawTool(); this.drawDro(); this.drawHead(); this.simSeek();
+  }
+  private point() {
+    const i = this.curMove; if (i < 0) return null;
+    const m = this.geo.moves[i];
+    return this.geo.atTau(i, m.dt > 0 ? Math.min(1, Math.max(0, (this.t - m.t0) / m.dt)) : 1);
+  }
+  private drawTool() {
+    const p = this.point(); if (!p) { this.view.setTool(null, [0, 0, 0], 0, ''); return; }
+    const t = this.p.tools.find(t => t.num === this.geo.moves[p.move].tool) ?? null;
+    this.view.setTool(t, p.tip, p.gauge.b, t ? toolColor(t.num, this.p.tools) : '');
+  }
+  private drawDro() {
+    const p = this.point(), hmc = this.p.machine.type === 'HMC';
+    if (!p) { this.el.dro.replaceChildren(h('span', { class: 'hint' }, 'Position appears here once a program is open.')); this.el.time.textContent = '0:00 / 0:00'; return; }
+    const m = this.geo.moves[p.move], w = this.p.offsets[m.wcs], e = this.p.offsets.EXT, L = this.geo.toolLength(m.tool), g = p.gauge;
+    const rows: [string, number, number, boolean][] = [['X', g.x - w.x - e.x, g.x, true], ['Y', g.y - w.y - e.y, g.y, true], ['Z', g.z - L - w.z - e.z, g.z, true]];
+    if (hmc) rows.push(['B', norm360(g.b - w.b - e.b), norm360(g.b), false]);
+    const tool = this.p.tools.find(t => t.num === m.tool);
+    const dd = (l: string, v: string, wide = false) => [h('dt', {}, l), h('dd', { class: wide ? 'wide' : '', title: v }, v)];
+    this.el.dro.replaceChildren(h('table', {}, h('tr', {}, h('th', {}), h('th', {}, `Tip in ${m.wcs}`), h('th', {}, 'Machine')),
+      ...rows.map(([a, v, mm, len]) => h('tr', {}, h('td', {}, a), h('td', {}, len ? fmt(v, this) : v.toFixed(3)), h('td', { class: 'm' }, len ? fmt(mm, this) : mm.toFixed(3))))),
+      h('dl', {}, ...dd('Tool', m.tool ? `T${m.tool} ${tool?.name ?? '(not in tool table)'}` : 'None', true), ...dd('Operation', this.res.operations[m.op]?.name ?? '', true),
+        ...dd('Feed', m.kind === 'rapid' ? 'Rapid' : m.kind === 'dwell' ? 'Dwell' : m.kind === 'toolchange' ? 'Tool change' : `${fmt(m.feed, this, this.inch ? 2 : 0)} ${unit(this)}/min`, true), ...dd('Spindle', m.spindle ? `${m.rpm} rpm ${m.spindle > 0 ? 'CW' : 'CCW'}` : 'Stopped', true)));
+  }
+  private drawHead() {
+    const f = (s: number) => { s = Math.floor(s + 1e-6); const H = Math.floor(s / 3600), M = Math.floor(s / 60) % 60, S = String(s % 60).padStart(2, '0'); return H ? `${H}:${String(M).padStart(2, '0')}:${S}` : `${M}:${S}`; };
+    this.el.time.textContent = `${f(this.t)} / ${f(this.res.totalTime)}`; this.el.time.title = 'Position / estimated cycle time';
+    this.paintTimeline();
+  }
+  private tlBase: HTMLCanvasElement | null = null;
+  /** Tool colours, rapids as a thin line, and a tick for every problem. */
+  private drawTimeline() {
+    const c = this.tl, r = Math.min(2, devicePixelRatio), W = Math.round(c.clientWidth * r), H = Math.round(c.clientHeight * r);
+    if (!W || !H) return;
+    c.width = W; c.height = H;
+    const b = this.tlBase = document.createElement('canvas'); b.width = W; b.height = H;
+    const x = b.getContext('2d')!, T = this.res.totalTime || 1;
+    x.fillStyle = '#e3e4e0'; x.fillRect(0, H * 0.32, W, H * 0.36);
+    for (const m of this.res.moves) {
+      x.fillStyle = toolColor(m.tool, this.p.tools);
+      const a = m.t0 / T * W, w = Math.max(0.5, m.dt / T * W);
+      if (m.kind === 'rapid' || m.kind === 'toolchange') x.fillRect(a, H * 0.47, w, H * 0.06); else x.fillRect(a, H * 0.32, w, H * 0.36);
+    }
+    x.fillStyle = CRASH;
+    for (const i of [...this.travel, ...this.simIssues]) { const m = this.res.moves[i.move]; if (m) x.fillRect((m.t0 + m.dt / 2) / T * W - r, 0, 2 * r, H * 0.28); }
+    this.paintTimeline();
+  }
+  private paintTimeline() {
+    const c = this.tl, x = c.getContext('2d')!; if (!this.tlBase) return;
+    x.clearRect(0, 0, c.width, c.height); x.drawImage(this.tlBase, 0, 0);
+    const r = Math.min(2, devicePixelRatio), f = this.t / (this.res.totalTime || 1), at = Math.min(c.width - 1.5 * r, Math.max(1.5 * r, f * c.width));
+    x.fillStyle = '#1c1c1a'; x.fillRect(at - 1.5 * r, 0, 3 * r, c.height);
+    c.parentElement!.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+  }
+
+  // ------------------------------------------------------------------ simulation (stage 3)
+  setSim(_on: boolean) { toast('Cutting simulation is not built yet'); }
+  setCompare(_on: boolean) { /* stage 3 */ }
+  runAll() { /* stage 3 */ }
+  private resetSim() { /* stage 3 */ }
+  private simSeek() { /* stage 3 */ }
+}
+const app = new App();
+app.render();
