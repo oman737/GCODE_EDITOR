@@ -6,6 +6,10 @@ Toolpath viewer and material removal simulator for vertical (VMC) and horizontal
 
 ## Run it
 
+**Windows:** install Node.js (LTS) from https://nodejs.org, then double-click `start-windows.bat`. It installs what is needed the first time, builds the app and opens it in your browser. Keep its window open while you use the app.
+
+**Any system, by hand:**
+
 Needs Node.js 20.19 or newer. The first command needs internet access; after that it works offline.
 
 ```bash
