@@ -2,13 +2,13 @@ import { h, download, pickFiles, toast } from './dom';
 import { toolColor, UNVERIFIED } from './colors';
 import type { Ctx, What } from './state';
 import { defaultHmc, defaultVmc, makeTool, pos, wcsKeys } from '../core/defaults';
-import { bounds, parseStl, writeStl, type Placement } from '../core/mesh';
+import { bounds, parseStl, transform, writeStl, type Placement } from '../core/mesh';
 import { placedPart, placedStock } from '../core/project';
 import { offsetForTablePoint } from '../core/kinematics';
 import { moveB } from '../core/path';
 import { NOT_CHECKED } from '../core/limits';
 import { cutterBody, holderBodies, outline, shankBody, toolProblems } from '../core/toolBody';
-import { dValue, gaugeLength, hValue, type HolderSection, type Tool, type ToolType } from '../core/types';
+import { dValue, gaugeLength, hValue, type HolderSection, type MachineConfig, type Tool, type ToolType } from '../core/types';
 
 export type Tab = 'Checks' | 'Setup' | 'Offsets' | 'Tools' | 'Stock' | 'Show' | 'Compare' | 'Not checked';
 export const TABS: Tab[] = ['Checks', 'Setup', 'Offsets', 'Tools', 'Stock', 'Show', 'Compare', 'Not checked'];
@@ -20,7 +20,7 @@ export const vol = (v: number, c: Ctx) => c.inch ? (v / 16387.064).toFixed(4) + 
 type NumOpt = { len?: boolean; min?: number; max?: number; empty?: string; title?: string };
 /** Number box. Invalid text is marked and not applied. Lengths are shown in the display unit. */
 function numBox(c: Ctx, get: () => number | null, set: (v: number | null) => void, o: NumOpt = {}): HTMLInputElement {
-  const k = o.len && c.inch ? 25.4 : 1, show = () => { const v = get(); return v === null ? '' : String(+(v / k).toFixed(o.len && c.inch ? 5 : 4)); };
+  const k = o.len && c.inch ? 25.4 : 1, show = () => { const v = get(); return v === null ? '' : String(+(v / k).toFixed(4)); };
   const i = h('input', { type: 'number', step: 'any', value: show(), placeholder: o.empty, title: o.title });
   i.onchange = () => {
     if (i.value === '' && o.empty !== undefined) { i.classList.remove('bad'); set(null); return; }
@@ -76,11 +76,13 @@ function checks(c: Ctx, add: Add) {
 }
 
 // -------------------------------------------------------------------- setup
+/** The other machine's settings, so that switching back and forth loses nothing. */
+const kept: Partial<Record<MachineConfig['type'], MachineConfig>> = {};
 function setup(c: Ctx, add: Add) {
   const m = c.p.machine, ch = () => c.changed('program'), hmc = m.type === 'HMC';
   const n = <K extends string>(o: Record<K, number>, k: K, len = true, min?: number) => numBox(c, () => o[k], v => { o[k] = v!; ch(); }, { len, min });
   add(h('h2', {}, 'Machine'), h('div', { class: 'row' }, h('div', { class: 'seg' }, ...(['VMC', 'HMC'] as const).map(t =>
-    h('button', { class: m.type === t ? 'on' : '', onclick: () => { if (m.type !== t) { c.p.machine = t === 'VMC' ? defaultVmc() : defaultHmc(); ch(); c.render(); } } }, t)))),
+    h('button', { class: m.type === t ? 'on' : '', onclick: () => { if (m.type !== t) { kept[m.type] = m; c.p.machine = kept[t] ?? (t === 'VMC' ? defaultVmc() : defaultHmc()); ch(); c.changed('statics'); c.render(); } } }, t)))),
     h('p', { class: 'hint' }, hmc ? 'Horizontal spindle along Z, Y vertical, B turns the table about Y.' : 'Spindle along Z, table in XY.'));
   add(h('h2', {}, `Travel limits (machine ${unit(c)})`), h('table', { class: 't' }, h('tr', {}, h('th', {}, ''), h('th', {}, 'Min'), h('th', {}, 'Max')),
     ...(['x', 'y', 'z'] as const).map(a => h('tr', {}, h('td', {}, a.toUpperCase()), h('td', {}, n(m.limits[a], 'min')), h('td', {}, n(m.limits[a], 'max'))))));
@@ -109,12 +111,12 @@ function setup(c: Ctx, add: Add) {
 const calc = { key: 'G54', at: 'top' as 'top' | 'corner' | 'part' | 'typed', b: 0, q: [0, 0, 0] as [number, number, number] };
 function offsets(c: Ctx, add: Add) {
   const hmc = c.p.machine.type === 'HMC', used = new Set(c.res.moves.map(m => m.wcs)), ax = hmc ? (['x', 'y', 'z', 'b'] as const) : (['x', 'y', 'z'] as const);
-  add(h('p', { class: 'hint' }, `Machine position of program zero, in ${unit(c)}, without tool length. Changing an offset moves the path; the G-code is never rewritten. Offsets this program uses are bold.`));
+  add(h('p', { class: 'hint' }, `Machine position of program zero (${unit(c)}), without tool length. Changing an offset moves the path; the G-code is never rewritten. Offsets this program uses are bold.`));
   add(h('h2', {}, 'Work out an offset'));
   const st = placedStock(c.p), pt = placedPart(c.p);
   const cand = (): [number, number, number] | null => {
     if (calc.at === 'typed') return calc.q;
-    if (calc.at === 'part') { const p = c.p.partPlace, s = c.p.setup; void p; return pt ? [s.x + p.x, s.y + p.y, s.z + p.z] : null; }
+    if (calc.at === 'part') { if (!pt) return null; const o = transform(transform(new Float32Array(3), c.p.partPlace), c.p.setup); return [o[0], o[1], o[2]]; }
     if (!st) return null;
     // Bounds as the spindle sees them at this B angle.
     const m = c.p.machine, a = offsetForTablePoint([0, 0, 0], calc.b, m);

@@ -51,7 +51,7 @@ class App implements Ctx {
     this.view.onPick = (m, tau) => { this.pause(); const mv = this.geo.moves[m]; this.seek(mv.t0 + mv.dt * tau, m); };
     let stored: string | null = null;
     try { stored = localStorage.getItem(STORE); } catch { /* storage blocked: start empty */ }
-    if (stored) try { this.p = deserialize(stored); this.selTool = this.p.tools[0]?.num ?? 0; } catch { /* unreadable autosave: start empty */ }
+    if (stored) try { this.p = deserialize(stored); this.selTool = this.p.tools[0]?.num ?? 0; if (stored.includes('"f32":""')) toast('Settings restored. STL files are not remembered: load them again in the Stock tab, or open a saved project'); } catch { /* unreadable autosave: start empty */ }
     this.reparse(); this.statics(); this.view.look('iso'); this.showChanged();
     let last = performance.now();
     const loop = (now: number) => { requestAnimationFrame(loop); const dt = Math.min(0.1, (now - last) / 1000); last = now; if (this.playing) this.tick(dt); };
@@ -173,7 +173,7 @@ class App implements Ctx {
       const m = this.res.moves[i.move];
       return { type: 'Over-travel', move: i.move, file: m.file, line: m.line, message: `${i.axis} reaches ${fmt(i.value, this)}, limit ${fmt(i.limit, this)} ${unit(this)} (machine)` };
     });
-    this.el.files.replaceChildren(...(p.files.length ? p.files.map((f, i) => h('button', { role: 'tab', 'aria-selected': i === this.file ? 'true' : 'false', onclick: () => this.showFile(i) }, f.name)) : [h('span', { class: 'empty' }, 'Open a program or drop it here.')]));
+    this.fileTabs();
     this.code.setText(p.files[this.file]?.text ?? '');
     this.marks();
     this.view.setMachine(p.machine);
@@ -204,7 +204,12 @@ class App implements Ctx {
   private showFile(i: number) {
     if (i === this.file) return;
     this.file = i; this.code.setText(this.p.files[i].text); this.marks();
-    [...this.el.files.children].forEach((b, k) => b.setAttribute('aria-selected', k === i ? 'true' : 'false'));
+    this.fileTabs();
+  }
+  private fileTabs() {
+    const f = this.p.files;
+    this.el.files.replaceChildren(...(f.length ? f.map((x, i) => h('button', { role: 'tab', 'aria-selected': i === this.file ? 'true' : 'false', title: i ? 'Searched for subprograms' : 'Main program', onclick: () => this.showFile(i) }, x.name)) : [h('span', { class: 'empty' }, 'Open a program or drop it here.')]),
+      ...(this.file > 0 ? [h('button', { onclick: () => { f.unshift(...f.splice(this.file, 1)); this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); } }, 'Use as main program')] : []));
   }
   filterChanged() { this.view.setPath(this.geo, this.filter, n => toolColor(n, this.p.tools)); }
   showChanged() {
@@ -364,7 +369,7 @@ class App implements Ctx {
       const mv = this.geo.moves[m.move]; this.simTime = mv ? mv.t0 + mv.dt * m.tau : this.res.totalTime;
       const was = this.settled; this.settled = m.settled;
       if (m.issues.length) {
-        for (const i of m.issues) { const v = this.geo.moves[i.move]; this.simIssues.push({ type: i.type, move: i.move, file: v.file, line: v.line, message: `T${v.tool}, ${this.res.operations[v.op]?.name ?? ''}` }); }
+        for (const i of m.issues) { const v = this.geo.moves[i.move]; this.simIssues.push({ type: i.type, move: i.move, file: v.file, line: v.line, message: [`T${v.tool}`, this.res.operations[v.op]?.name].filter((x, n, a) => x && a.indexOf(x) === n).join(', ') }); }
         this.simIssues.sort((a, b) => a.move - b.move);
         this.marks(); this.drawTimeline(); this.drawStatus();
       }

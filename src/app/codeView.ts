@@ -41,7 +41,7 @@ export class CodeView {
     if (line === this.current) return;
     this.current = line;
     const y = (line - 1) * ROW, v = this.el.clientHeight;
-    if (scroll && line > 0 && (y < this.el.scrollTop + ROW * 2 || y > this.el.scrollTop + v - ROW * 3)) this.el.scrollTop = Math.max(0, y - v / 2);
+    if (scroll && line > 0 && (y < this.el.scrollTop + ROW * 2 || y > this.el.scrollTop + v - ROW * 3)) this.el.scrollTo(0, Math.max(0, y - v / 2));
     this.draw();
   }
   private draw() {

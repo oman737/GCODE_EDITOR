@@ -83,6 +83,8 @@ export class SimEngine {
 
   /** Puts the stock back to a saved state at or before the target. Returns true if it had to. */
   rewindTo(move: number, tau: number): boolean {
+    // The end of one move and the start of the next are the same place.
+    if (tau >= 1) { move++; tau = 0; }
     const after = (a: Cursor) => a.move > move || (a.move === move && a.tau > tau + 1e-12);
     if (!after(this.cur)) return false;
     let i = this.snaps.length - 1;

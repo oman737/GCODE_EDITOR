@@ -75,17 +75,23 @@ describe('removed volumes against hand calculation', () => {
     const code = start() + 'G1 Z0. F500.\nG41 D1 X12.\nG3 I-12. Z-2.\nG3 I-12. Z-4.\nG3 I-12. Z-6.\nG3 I-12.\nG40 G1 X0.\nX2.\nX0.\nG0 Z30.';
     within(cut({ code, tools: [flat] }).removed(), PI * 144 * 6, 1.5);
   });
-  it('G18 arc with a ball mill leaves the expected section', () => {
-    // Ball centre sweeps a 15 mm radius arc in XZ; the tip path is the same arc shifted down by 5.
+  it('G18 arc with a ball mill dips 15 mm in the XZ plane', () => {
     const t = makeTool(1, 'ball', 10, { fluteLength: 30, stickout: 45 });
     const r = cut({ code: start() + 'G0 X-15. Z0.\nG18 G2 X15. Z0. I15. K0. F500.\nG17 G0 Z30.', tools: [t], res: 0.4 });
     expect(r.issues()).toEqual([]);
+    const solid = (x: number, y: number, z: number) => r.e.stock.inside(x, y, 20 + z);
+    // Lowest point under the middle, and 10.6 mm across and down at 45 degrees (tip path z = -15 cos a, x = 15 sin a).
+    expect([solid(0.1, 0.1, -14.6), solid(0.1, 0.1, -15.4), solid(10.6, 0.1, -10), solid(0.1, 5.6, -8), solid(0.1, 4.5, -8)]).toEqual([false, true, false, true, false]);
   });
   it('does not depend on how playback was sliced', () => {
     const c = { code: start() + 'G1 X-10. Z2. F500.\nZ-5.\nX10.\nG0 Z30.', tools: [flat] };
     const a = cut(c).removed(), b = cut(c);
     for (let i = 0; i < b.r.moves.length; i++) for (const t of [0.13, 0.5, 0.77, 1]) b.e.advance(i, t, () => false);
     within(b.e.stockVolume - surfaceVolume(b.e.stock), a, 0.3);
+  });
+  it('does not rewind when it is already at the target', () => {
+    const c = cut({ code: start() + 'G1 Z-5. F500.\nX10.\nG0 Z30.', tools: [flat] }), last = c.r.moves.length - 1;
+    for (const [m, t] of [[3, 0.5], [3, 1], [last, 1]]) { c.e.advance(m, t, () => false); expect(c.e.rewindTo(m, t)).toBe(false); }
   });
   it('rewinds to an earlier state', () => {
     const c = cut({ code: start() + 'G1 X-10. Z2. F500.\nZ-5.\nX10.\nG0 Z30.', tools: [flat] });
@@ -174,4 +180,35 @@ describe('surface mesh', () => {
     within(meshVolume(mesh(e)), surfaceVolume(e.stock), 0.3);
   });
 });
-void defaultHmc;
+
+describe('horizontal machine', () => {
+  const machine = defaultHmc(), tools = [makeTool(1, 'flat', 10, { fluteLength: 30, stickout: 45 })];
+  const cube = boxTris([-20, 100, -20], [20, 140, 20]);
+  const face = (b: number, d = 20): [Vec3, number] => [[d * Math.sin(b * PI / 180), 120, d * Math.cos(b * PI / 180)], b];
+  it('cuts the same slot at any B angle', () => {
+    for (const b of [0, 90, 180, 270]) {
+      const c = cut({ machine, stock: cube, tools, res: 0.5, offsets: { G54: face(b) }, code: `T1 M6\nS1000 M3\nG0 B${b}.\nX0. Y30.\nG43 H1 Z-5.\nG1 Y-30. F500.\nG0 Z50.` });
+      within(c.removed(), 40 * 10 * 5, 0.5); expect(c.issues()).toEqual([]);
+    }
+  });
+  it('tilted axis: hole into a cylinder at B30 matches the same hole at B0', () => {
+    // A plain cylinder about B looks the same from every angle, so the volume must too.
+    const drum = transform(stockTris({ ...blockStock(1, 1, 1), kind: 'cylinder', diameter: 40, length: 40, axis: 'Y' }, 'HMC')!, place(0, 100, 0));
+    const ball = [makeTool(1, 'ball', 10, { fluteLength: 30, stickout: 45 })];
+    for (const ts of [tools, ball]) {
+      const at = (b: number) => cut({ machine, stock: drum, tools: ts, res: 0.5, offsets: { G54: face(b) }, code: `T1 M6\nS1000 M3\nG0 B${b}.\nX0. Y0.\nG43 H1 Z5.\nG1 Z-12. F100.\nX4.\nG0 Z50.` }).removed();
+      const base = at(0); for (const b of [30, 45, 77]) within(at(b), base, 0.6);
+    }
+  });
+  it('turning B under feed cuts a ring', () => {
+    // Tip 15 mm from the B centre, square to it, through a full turn: leaves a 30 mm core over the cutter height.
+    const drum = transform(stockTris({ ...blockStock(1, 1, 1), kind: 'cylinder', diameter: 40, length: 40, axis: 'Y' }, 'HMC')!, place(0, 100, 0));
+    const c = cut({ machine: { ...machine, bRollover: 'direct' }, stock: drum, tools, res: 0.5, offsets: { G54: face(0) }, code: 'T1 M6\nS1000 M3\nG0 X0. Y0.\nG43 H1 Z5.\nG1 Z-5. F200.\nB360. F2000.\nG0 Z50.' });
+    // The middle of the flat end passes 15 mm from the centre at every height the cutter reaches.
+    within(c.removed(), PI * (400 - 225) * 10, 1);
+  });
+  it('low cutter over the table is flagged', () => {
+    const c = cut({ machine, stock: cube, tools, offsets: { G54: [[0, 3, 100], 0] }, code: 'T1 M6\nS1000 M3\nG0 X0. Y0.\nG43 H1 Z0.\nG0 Z150.' });
+    expect(c.issues()).toContain('Tool hits table@4');
+  });
+});

@@ -14,6 +14,7 @@ export type FromWorker =
   | { k: 'compared'; gen: number; leftover: number; gouge: number; partVolume: number; maxLeft: number; maxGouge: number; warnings: string[] };
 
 const post = (m: FromWorker, t: Transferable[] = []) => (self as unknown as Worker).postMessage(m, t);
+let drawn = 0;
 let gen = 0, eng: SimEngine | null = null, palette = new Uint8Array(0), volumes = new Float64Array(0);
 let target = { move: 0, tau: 0 }, scheduled = false, sentIssues = 0, lastSent = '', deviation: Shader | null = null;
 
@@ -43,8 +44,10 @@ function slice() {
   if (!eng) return;
   eng.rewindTo(target.move, target.tau);
   const end = performance.now() + 30, there = eng.advance(target.move, target.tau, () => performance.now() > end);
-  // While catching up, spend a limited time on drawing; once there, finish it.
-  const left = flush(there, there ? 60 : 25);
+  // While catching up, draw only now and then; once there, finish it.
+  if (!there && performance.now() - drawn < 150) { schedule(); return; }
+  const left = flush(there, there ? 60 : 30);
+  drawn = performance.now();
   if (!there || left) schedule();
 }
 function schedule() { if (!scheduled) { scheduled = true; setTimeout(slice, 0); } }
@@ -59,7 +62,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       post({ k: 'ready', gen, stockVolume: eng.stockVolume, warnings: eng.warnings });
       schedule();
     } catch (err) { post({ k: 'error', gen, message: (err as Error).message }); }
-  } else if (m.k === 'seek') { target = { move: m.move, tau: m.tau }; schedule(); }
+  } else if (m.k === 'seek') { target = { move: m.move, tau: m.tau }; lastSent = ''; schedule(); }  // every seek gets an answer, even to where we already are
   else if (m.k === 'stop') { eng = null; }
   else if (m.k === 'compare' && eng) {
     try {
