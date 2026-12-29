@@ -4,7 +4,9 @@ import { meshVolume } from '../src/core/mesh';
 import { PathGeometry } from '../src/core/path';
 import { checkTravel } from '../src/core/travel';
 import { vmcSample } from '../src/samples';
-import type { Project } from '../src/core/project';
+import { placedFixture, placedPart, placedStock, type Project } from '../src/core/project';
+import { SimEngine } from '../src/sim/engine';
+import { buildChunk, surfaceVolume } from '../src/sim/surface';
 
 export const solve = (p: Project) => { const r = interpret(p); return { r, g: new PathGeometry(r.moves, p.tools, p.machine) }; };
 const relZ = 89; // finished top face on the table
@@ -32,5 +34,29 @@ describe('VMC sample program', () => {
     const groove = (9 * Math.acos(1 / 3) - Math.sqrt(8)) * 76 + Math.PI * 4 * 7 / 3;
     const v = 120 * 80 * 29 - pocket - holes - chamfer - groove;
     expect(Math.abs(meshVolume(p.part!.tris) - v)).toBeLessThan(25);
+  });
+});
+
+describe('VMC sample cutting', () => {
+  it('removes the hand-calculated volume, matches the part, and hits nothing', () => {
+    const p = vmcSample(), { r } = solve(p);
+    const e = new SimEngine({ stock: placedStock(p)!, fixture: placedFixture(p), part: placedPart(p), moves: r.moves, tools: p.tools, machine: p.machine, resolution: 0.5 });
+    e.advance(Infinity, 1, () => false);
+    expect(e.issues.map(i => `${i.type}@${r.moves[i.move].line}`)).toEqual([]);
+    const pocket = (60 * 40 - (4 - Math.PI) * 64) * 10, holes = 4 * Math.PI * 25 * 29, chamfer = 4 * (Math.PI * 0.5 / 3 * (5.5 ** 2 + 5.5 * 5 + 25) - Math.PI * 25 * 0.5);
+    const groove = (9 * Math.acos(1 / 3) - Math.sqrt(8)) * 76 + Math.PI * 4 * 7 / 3, want = 9600 + pocket + holes + chamfer + groove;
+    const got = e.stockVolume - surfaceVolume(e.stock), c = e.compare();
+    expect(Math.abs(got - want) / want).toBeLessThan(0.002);
+    expect(c.leftover).toBeLessThan(20); expect(c.gouge).toBeLessThan(20);
+  });
+  it('finds a 0.536 mm corner gouge from a roughing pass that runs too deep into the R8 corner', () => {
+    const p = vmcSample();
+    p.files[0].text = p.files[0].text.replaceAll('23.8', '24.5').replaceAll('13.8', '14.5');
+    const { r } = solve(p), e = new SimEngine({ stock: placedStock(p)!, fixture: null, part: placedPart(p), moves: r.moves, tools: p.tools, machine: p.machine, resolution: 0.5 });
+    e.advance(Infinity, 1, () => false);
+    expect(e.compare().gouge).toBeGreaterThan(80);
+    const seen = { left: 0, gouge: 0 }, sh = e.deviationShader(0.05, seen);
+    for (let i = 0; i < e.stock.dirty.length; i++) buildChunk(e.stock, i, sh);
+    expect(seen.gouge).toBeCloseTo(Math.hypot(2.5, 2.5) + 5 - 8, 2);
   });
 });

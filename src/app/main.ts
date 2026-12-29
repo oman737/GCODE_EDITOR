@@ -12,6 +12,8 @@ import { moveB, PathGeometry, type Filter } from '../core/path';
 import { deserialize, emptyProject, placedFixture, placedPart, placedStock, serialize, type Project } from '../core/project';
 import { checkTravel } from '../core/travel';
 import { norm360, type SourceFile } from '../core/types';
+import { SimClient } from './simClient';
+import type { FromWorker } from '../worker/sim.worker';
 import { SAMPLES } from '../samples';
 
 const STORE = 'mill-check-project';
@@ -27,7 +29,7 @@ class App implements Ctx {
   travel: Issue[] = [];
   simIssues: Issue[] = [];
   selTool = 1;
-  sim: Ctx['sim'] = { on: false, ready: false, error: '', stockVolume: 0, volume: 0, done: false, warnings: [] };
+  sim: Ctx['sim'] = { on: true, ready: false, error: '', stockVolume: 0, volume: 0, done: false, warnings: [] };
   compare: Ctx['compare'] = { on: false, busy: false, result: null };
   show: Ctx['show'] = { path: true, onTop: true, stock: true, part: false, fixture: true, tool: true, table: true, zeros: true, machineView: false };
 
@@ -208,7 +210,7 @@ class App implements Ctx {
   showChanged() {
     const s = this.show;
     this.view.show('path', s.path); this.view.pathOnTop(s.onTop); this.view.show('part', s.part); this.view.show('fixture', s.fixture); this.view.show('tool', s.tool); this.view.show('table', s.table); this.view.show('zeros', s.zeros);
-    this.view.show('stock', s.stock && !this.sim.on); this.view.show('chunks', s.stock && this.sim.on);
+    this.view.show('stock', s.stock && (!this.sim.on || !!this.sim.error)); this.view.show('chunks', s.stock && this.sim.on);
     this.view.machineView = s.machineView; this.drawTool();
   }
 
@@ -230,6 +232,8 @@ class App implements Ctx {
   }
   private pause() { this.playing = false; if (this.el) this.el.play.textContent = '▶'; }
   private tick(dt: number) {
+    // Playback waits for the cutting to keep up, so the tool never runs ahead of the stock by more than a blink.
+    if (this.sim.on && !this.sim.error && (!this.sim.ready || this.t - this.simTime > Math.max(0.05, 0.15 * this.speed))) return;
     const t = this.t + dt * this.speed;
     if (t >= this.res.totalTime) { this.seek(this.res.totalTime); this.pause(); } else this.seek(t);
   }
@@ -306,12 +310,73 @@ class App implements Ctx {
     c.parentElement!.setAttribute('aria-valuenow', String(Math.round(f * 100)));
   }
 
-  // ------------------------------------------------------------------ simulation (stage 3)
-  setSim(_on: boolean) { toast('Cutting simulation is not built yet'); }
-  setCompare(_on: boolean) { /* stage 3 */ }
-  runAll() { /* stage 3 */ }
-  private resetSim() { /* stage 3 */ }
-  private simSeek() { /* stage 3 */ }
+  // ------------------------------------------------------------------ simulation
+  private client = new SimClient(m => this.simMessage(m));
+  /** Where the worker has got to, on the program clock. */
+  private simTime = 0;
+  private settled = false;
+
+  setSim(on: boolean) {
+    this.sim.on = on; this.resetSim(); this.showChanged(); this.render();
+  }
+  private resetSim() {
+    clearTimeout(this.timer.sim2);
+    const s = this.sim;
+    s.ready = false; s.done = false; s.error = ''; s.warnings = []; this.simIssues = []; this.compare = { on: false, busy: false, result: null }; this.simTime = 0; this.settled = false;
+    this.client.stop();
+    if (!s.on) { this.view.clearChunks(); this.simLabel(); return; }
+    // Setup, stock and program often change together; build once.
+    this.timer.sim2 = window.setTimeout(() => {
+      const p = this.p, stock = placedStock(p);
+      this.view.clearChunks();
+      if (!stock) { s.error = 'Set up the stock first'; this.simLabel(); toast(s.error, true); return; }
+      this.client.start({ stock, fixture: placedFixture(p), part: placedPart(p), moves: this.res.moves, tools: p.tools, machine: p.machine, resolution: p.resolution });
+      this.simSeek();
+    }, 30);
+    this.simLabel(); this.marks(); this.drawTimeline();
+  }
+  private simSeek() {
+    if (!this.sim.on || this.curMove < 0) return;
+    if (this.compare.on) { this.compare = { on: false, busy: false, result: null }; this.client.send({ k: 'compare', on: false, tolerance: 0 }); if (this.tab === 'Compare') this.render(); }
+    const m = this.geo.moves[this.curMove], f = m.dt > 0 ? (this.t - m.t0) / m.dt : 1, tau = f > 1 - 1e-6 ? 1 : Math.max(0, f);
+    this.settled = false;
+    this.client.send({ k: 'seek', move: this.curMove, tau });
+    this.simLabel();
+  }
+  runAll() { this.pause(); this.seek(this.res.totalTime, this.geo.moves.length - 1); }
+  setCompare(on: boolean) {
+    this.pause();
+    if (on && !this.settled) { toast('Wait until cutting has caught up, then compare'); return; }
+    this.compare = { on, busy: on, result: on ? this.compare.result : null };
+    this.client.send({ k: 'compare', on, tolerance: this.p.tolerance }); this.render();
+  }
+  private simMessage(m: FromWorker) {
+    const s = this.sim;
+    if (m.k === 'ready') { s.ready = true; s.stockVolume = s.volume = m.stockVolume; s.warnings = m.warnings; for (const w of m.warnings) toast(w, true); }
+    else if (m.k === 'error') { s.error = m.message; this.showChanged(); this.compare.busy = false; toast(m.message, true); this.render(); }
+    else if (m.k === 'compared') {
+      this.compare = { on: true, busy: false, result: m };
+      const fresh = m.warnings.filter(w => !s.warnings.includes(w)); s.warnings = m.warnings; for (const w of fresh) toast(w, true);
+      this.render();
+    } else {
+      for (const c of m.chunks) this.view.setChunk(c);
+      s.volume = m.volume; s.done = m.done;
+      const mv = this.geo.moves[m.move]; this.simTime = mv ? mv.t0 + mv.dt * m.tau : this.res.totalTime;
+      const was = this.settled; this.settled = m.settled;
+      if (m.issues.length) {
+        for (const i of m.issues) { const v = this.geo.moves[i.move]; this.simIssues.push({ type: i.type, move: i.move, file: v.file, line: v.line, message: `T${v.tool}, ${this.res.operations[v.op]?.name ?? ''}` }); }
+        this.simIssues.sort((a, b) => a.move - b.move);
+        this.marks(); this.drawTimeline(); this.drawStatus();
+      }
+      if ((this.tab === 'Checks' && (m.issues.length || was !== m.settled)) || (this.tab === 'Compare' && !this.compare.busy && was !== m.settled)) this.render();
+    }
+    this.simLabel();
+  }
+  private simLabel() {
+    const s = this.sim;
+    this.el.simstate.textContent = !s.on ? 'Path only' : s.error ? 'Simulation error' : !s.ready ? 'Preparing stock…' : this.settled ? 'Cut up to here' : 'Cutting…';
+    this.el.simstate.title = s.error;
+  }
 }
 const app = new App();
 app.render();
