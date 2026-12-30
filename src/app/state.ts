@@ -1,5 +1,6 @@
 import type { Filter, PathGeometry } from '../core/path';
 import type { Project } from '../core/project';
+import type { Transform } from '../core/transform';
 import type { ProgramResult } from '../core/types';
 
 export interface Issue { type: string; move: number; file: number; line: number; message: string }
@@ -16,6 +17,9 @@ export interface Ctx {
   /** View-and-edit mode: no machine, offsets, tools or cutting. */
   simple: boolean;
   color(tool: number): string;
+  /** Values in the Rotate / move tab, in program units. */
+  xf: Transform; xfNote: boolean; xfUndo: boolean;
+  previewTransform(): void; applyTransform(): void; undoTransform(): void; pathCentre(): [number, number] | null;
   travel: Issue[];
   simIssues: Issue[];
   selTool: number;

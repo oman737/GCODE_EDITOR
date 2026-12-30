@@ -10,10 +10,10 @@ import { NOT_CHECKED } from '../core/limits';
 import { cutterBody, holderBodies, outline, shankBody, toolProblems } from '../core/toolBody';
 import { dValue, gaugeLength, hValue, type HolderSection, type MachineConfig, type Tool, type ToolType } from '../core/types';
 
-export type Tab = 'Checks' | 'Setup' | 'Offsets' | 'Tools' | 'Stock' | 'Show' | 'Compare' | 'Not checked';
+export type Tab = 'Checks' | 'Setup' | 'Offsets' | 'Tools' | 'Stock' | 'Show' | 'Compare' | 'Not checked' | 'Rotate / move';
 export const TABS: Tab[] = ['Checks', 'Setup', 'Offsets', 'Tools', 'Stock', 'Show', 'Compare', 'Not checked'];
 
-export const SIMPLE_TABS: Tab[] = ['Checks', 'Show'];
+export const SIMPLE_TABS: Tab[] = ['Rotate / move', 'Checks', 'Show'];
 export const tabLabel = (t: Tab, simple: boolean) => simple && t === 'Checks' ? 'Problems' : t;
 
 export const fmt = (v: number, c: Ctx, d = c.inch ? 4 : 3) => ((c.inch ? v / 25.4 : v) + 0).toFixed(d).replace(/^-(0\.?0*)$/, '$1');
@@ -46,7 +46,7 @@ const check = (label: string, v: boolean, set: (v: boolean) => void, color?: str
 export function panel(tab: Tab, c: Ctx): HTMLElement {
   const el = h('div', { class: 'panel', role: 'tabpanel' });
   const add = (...k: (Node | null)[]) => el.append(...k.filter((x): x is Node => !!x));
-  ({ Checks: checks, Setup: setup, Offsets: offsets, Tools: tools, Stock: stock, Show: show, Compare: compare, 'Not checked': limits })[tab](c, add);
+  ({ Checks: checks, Setup: setup, Offsets: offsets, Tools: tools, Stock: stock, Show: show, Compare: compare, 'Not checked': limits, 'Rotate / move': transformPanel })[tab](c, add);
   return el;
 }
 type Add = (...k: (Node | null)[]) => void;
@@ -290,6 +290,25 @@ function compare(c: Ctx, add: Add) {
       h('p', { class: 'hint' }, `Measured on the grid (${fmt(c.p.resolution, c, 2)} ${u}). Small volumes come from the grid and the STL facets. Full colour is reached at ten times the tolerance.`));
   }
   add(h('button', { onclick: () => { const p = placedPart(c.p); if (p) download('part-as-placed.stl', writeStl(p), 'model/stl'); } }, 'Save part as placed (STL)'));
+}
+function transformPanel(c: Ctx, add: Add) {
+  const x = c.xf, n = (k: keyof Ctx['xf'], label: string) => {
+    const i = h('input', { type: 'number', step: 'any', id: `xf-${k}`, value: String(+x[k].toFixed(6)) });
+    i.oninput = () => { const v = i.value.trim() === '' ? 0 : Number(i.value); i.classList.toggle('bad', !Number.isFinite(v) || !i.validity.valid); x[k] = i.validity.valid ? v : NaN; c.previewTransform(); };
+    i.onkeydown = e => { if (e.key === 'Enter') c.applyTransform(); };
+    return field(label, i);
+  };
+  const centre = (cx: number, cy: number) => { x.cx = cx; x.cy = cy; c.previewTransform(); c.render(); };
+  if (!c.res.moves.length) { add(h('p', { class: 'hint' }, 'Open a program first.')); return; }
+  add(h('h2', {}, 'Rotate'), grid(1, n('angle', 'Degrees, + is counter-clockwise from above')),
+    h('div', { class: 'row' }, ...[90, 180, -90].map(a => h('button', { onclick: () => { x.angle = a; c.previewTransform(); c.render(); } }, `${a}°`))),
+    h('p', { class: 'hint' }, 'Turn about this point:'), grid(2, n('cx', 'Centre X'), n('cy', 'Centre Y')),
+    h('div', { class: 'row' }, h('button', { onclick: () => centre(0, 0) }, 'Program zero'), h('button', { onclick: () => { const p = c.pathCentre(); if (p) centre(...p); } }, 'Middle of cut')),
+    h('h2', {}, 'Move'), h('p', { class: 'hint' }, 'Added after the turn, in program units.'), grid(3, n('dx', 'X'), n('dy', 'Y'), n('dz', 'Z')),
+    check('Add a comment line saying what was done', c.xfNote, v => { c.xfNote = v; }),
+    h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'main', id: 'xf-go', onclick: () => c.applyTransform() }, 'Make new G-code'), c.xfUndo ? h('button', { onclick: () => c.undoTransform() }, 'Undo') : null),
+    h('p', { class: 'hint' }, 'The orange path is a preview. The new program is read back and compared with the original path before it is used. Your file on disk does not change until you save.'),
+    h('p', { class: 'hint' }, 'Turn the part or its clamps to match, and check that the rapids still clear them.'));
 }
 function limits(_c: Ctx, add: Add) {
   add(h('h2', {}, 'What this app does not check'), ...NOT_CHECKED.flatMap(([t, d]) => [h('p', {}, h('b', {}, t + '. '), d)]));

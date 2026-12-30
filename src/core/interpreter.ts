@@ -3,7 +3,10 @@ import { lexLine, type Block } from './lexer';
 import type { AxisName, Diagnostic, MachineConfig, Move, OffsetTable, Operation, Pos, ProgramResult, Severity, SourceFile, Tool } from './types';
 import { hValue, dValue } from './types';
 
+/** One executed block, as seen by the program transformer. */
+export interface TraceBlock { file: number; line: number; gs: number[]; w: Map<string, { value: number; hasDot: boolean }>; inc: boolean; inch: boolean; plane: Plane; motion: number; cycle: boolean; wcs: string }
 export interface InterpreterInput {
+  onBlock?: (b: TraceBlock) => void;
   files: SourceFile[];
   machine: MachineConfig;
   offsets: OffsetTable;
@@ -402,6 +405,8 @@ class Interpreter {
       else newCycle = true;
     }
     const cyc = g01.filter(g => CYCLES.has(g)).pop();
+
+    this.input.onBlock?.({ file: this.file, line: this.line, gs, w, inc: this.inc, inch: this.inch, plane: this.plane, motion: this.motion, cycle: cyc !== undefined || this.cycle !== null, wcs: this.wcs });
 
     // --- offsets that take effect before motion
     if (has(49)) { this.lenOff = 0; this.resync(); }

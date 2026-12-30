@@ -47,6 +47,7 @@ export class Viewport {
   simple = false;
   private span = 100;
   private dot = marker();
+  private ghost = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#f06a00', depthTest: false, transparent: true }));
   private b = 0;
 
   constructor() {
@@ -74,7 +75,8 @@ export class Viewport {
     this.hi = fat('#1c1c1a', 6, 10); this.hi2 = fat('#ffd900', 3, 11);
     for (const l of [this.feed, this.rapid]) { l.frustumCulled = false; l.renderOrder = 5; }
     this.caps.visible = false;
-    this.work.add(this.table, this.zeros, this.chunks, this.caps, this.capPlane, this.feed, this.rapid, this.hi, this.hi2, this.tool, this.dot);
+    this.work.add(this.table, this.zeros, this.chunks, this.caps, this.capPlane, this.feed, this.rapid, this.hi, this.hi2, this.tool, this.dot, this.ghost);
+    this.ghost.visible = false; this.ghost.frustumCulled = false; this.ghost.matrixAutoUpdate = false; this.ghost.renderOrder = 7;
     this.makeControls('VMC');
     new ResizeObserver(() => this.resize()).observe(this.el);
     let down: [number, number] = [0, 0];
@@ -119,6 +121,16 @@ export class Viewport {
       this.table.add(new THREE.Line(a, new THREE.LineBasicMaterial({ color: '#6b7073' })));
     }
     this.setB(this.b); this.redraw();
+  }
+  /** Shows the cutting path turned about (cx, cy) by a cos/sin pair and moved. */
+  setGhost(g: { c: number; s: number; cx: number; cy: number; dx: number; dy: number; dz: number } | null) {
+    this.ghost.visible = g !== null;
+    if (g) {
+      this.ghost.geometry = this.feed.geometry;
+      this.ghost.matrix.set(g.c, -g.s, 0, g.cx - g.c * g.cx + g.s * g.cy + g.dx, g.s, g.c, 0, g.cy - g.s * g.cx - g.c * g.cy + g.dy, 0, 0, 1, g.dz, 0, 0, 0, 1);
+      this.ghost.matrixWorldNeedsUpdate = true;
+    }
+    this.redraw();
   }
   /** Marks the current point in view-only mode. */
   setDot(at: Vec3 | null, b = 0) { this.dot.visible = at !== null; if (at) { this.dot.position.set(...at); this.setB(b); } this.redraw(); }

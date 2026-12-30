@@ -7,6 +7,7 @@ import { PALETTE, toolColor, CRASH } from './colors';
 import { fmt, panel, SIMPLE_TABS, TABS, tabLabel, unit, type Tab } from './panels';
 import type { Ctx, Issue, What } from './state';
 import { readSimple } from '../core/simple';
+import { addNote, cosSin, transformProgram, TransformError, type Transform } from '../core/transform';
 import { interpret } from '../core/interpreter';
 import { tipInTable } from '../core/kinematics';
 import { bounds } from '../core/mesh';
@@ -21,6 +22,7 @@ import { SAMPLES } from '../samples';
 const STORE = 'mill-check-project';
 const MODE = 'mill-check-mode';
 const SPEEDS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
+const noTransform = (): Transform => ({ angle: 0, cx: 0, cy: 0, dx: 0, dy: 0, dz: 0 });
 const newFilter = (): Filter => ({ tools: new Set(), ops: new Set(), wcs: new Set(), bs: new Set(), rapids: true, feeds: true });
 
 class App implements Ctx {
@@ -31,6 +33,10 @@ class App implements Ctx {
   inch = false;
   simple = true;
   private edited = false;
+  xf: Transform = noTransform();
+  xfNote = true;
+  private xfBefore: { files: SourceFile[]; edited: boolean } | null = null;
+  get xfUndo() { return this.xfBefore !== null; }
   private editor = new Editor(t => this.textEdited(t), l => this.gotoLine(this.file, l, false));
   travel: Issue[] = [];
   simIssues: Issue[] = [];
@@ -128,11 +134,47 @@ class App implements Ctx {
     const i = [...new Set(this.res.operations.map(o => o.tool))].indexOf(tool);
     return PALETTE[Math.max(0, i) % PALETTE.length];
   }
+  pathCentre(): [number, number] | null {
+    const u = this.inch ? 25.4 : 1, lo = [Infinity, Infinity], hi = [-Infinity, -Infinity], { moves } = this.geo;
+    for (const m of moves) if (m.kind === 'feed') for (let i = 0; i < m.pts.length; i += 5) for (let k = 0; k < 2; k++) { lo[k] = Math.min(lo[k], m.pts[i + k]); hi[k] = Math.max(hi[k], m.pts[i + k]); }
+    return hi[0] < lo[0] ? null : [0, 1].map(k => +((lo[k] + hi[k]) / 2 / u).toFixed(4)) as [number, number];
+  }
+  previewTransform() {
+    const x = this.xf, u = this.inch ? 25.4 : 1, on = this.simple && this.tab === 'Rotate / move' && Object.values(x).every(Number.isFinite) && (x.angle % 360 !== 0 || !!x.dx || !!x.dy || !!x.dz);
+    const [c, s] = cosSin(x.angle);
+    this.view.setGhost(on ? { c, s, cx: x.cx * u, cy: x.cy * u, dx: x.dx * u, dy: x.dy * u, dz: x.dz * u } : null);
+  }
+  applyTransform() {
+    this.editor.flush(); this.pause();
+    const x = this.xf, f = this.p.files;
+    if (!(x.angle % 360) && !x.dx && !x.dy && !x.dz && Object.values(x).every(Number.isFinite)) { toast('Enter an angle or a distance first'); return; }
+    try {
+      const r = transformProgram(f, this.p.machine, x), n = (v: number) => String(+v.toFixed(5));
+      const turn = x.angle % 360 !== 0, moved = x.dx || x.dy || x.dz;
+      const what = [turn ? `ROTATED ${n(x.angle)} DEG CCW ABOUT X${n(x.cx)} Y${n(x.cy)}` : '', moved ? `MOVED X${n(x.dx)} Y${n(x.dy)} Z${n(x.dz)}` : ''].filter(Boolean).join(' THEN ');
+      this.xfBefore = { files: f.map(q => ({ ...q })), edited: this.edited };
+      // A new name, so that saving does not land on the original by accident.
+      const tag = [turn ? `rot${n(x.angle)}` : '', moved ? 'moved' : ''].filter(Boolean).join('-');
+      this.p.files = r.files.map((q, i) => ({ name: q.name.replace(/(\.[^.]*)?$/, e => `-${tag}${e}`), text: this.xfNote && i === 0 ? addNote(q.text, what) : q.text }));
+      this.xf = noTransform(); this.edited = true;
+      this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit');
+      toast(r.warnings.length ? r.warnings.join('. ') : `New G-code made: ${r.changed} lines changed, path checked. Use Save program to keep it`, r.warnings.length > 0);
+    } catch (e) {
+      if (!(e instanceof TransformError)) throw e;
+      toast((e.line ? `${f.length > 1 ? f[e.file].name + ', ' : ''}line ${e.line}: ` : '') + e.message + '. Nothing was changed', true);
+      if (e.line) { this.showFile(e.file); this.editor.focusLine(e.line); }
+    }
+  }
+  undoTransform() {
+    if (!this.xfBefore) return;
+    this.p.files = this.xfBefore.files; this.edited = this.xfBefore.edited; this.xfBefore = null;
+    this.t = 0; this.reparse(); this.render(); this.view.look('fit'); toast('Back to the program as it was');
+  }
   /** Typing in the editor. Line endings of the original file are kept. */
   private textEdited(text: string) {
     const f = this.p.files[this.file];
     if (f) { if (f.text.includes('\r\n')) text = text.replace(/\n/g, '\r\n'); if (text === f.text) return; f.text = text; } else this.p.files = [{ name: 'program.nc', text }];
-    this.edited = true;
+    this.edited = true; this.xfBefore = null;
     this.reparse(true); this.render();
   }
   private async saveProgram() {
@@ -154,7 +196,7 @@ class App implements Ctx {
     const n = panel(this.tab, this); n.dataset.tab = this.tab;
     this.el.side.replaceWith(n); this.el.side = n;
     if (same) n.scrollTop = y;
-    this.drawStatus();
+    this.drawStatus(); this.previewTransform();
   }
   private drawStatus() {
     const bad = this.res.diagnostics.filter(d => d.severity === 'error' || d.severity === 'unsupported').length + new Set([...this.travel, ...this.simIssues].map(i => i.type + i.file + ':' + i.line)).size;
@@ -203,11 +245,11 @@ class App implements Ctx {
       nc.push({ name: f.name, text });
     }
     if (nc.length) {
-      this.edited = false; this.p.files = nc; this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit'); }
+      this.edited = false; this.xfBefore = null; this.xf = noTransform(); this.p.files = nc; this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit'); }
   }
   private openProject(text: string) { try { this.load(deserialize(text)); } catch (e) { toast((e as Error).message, true); } }
   private load(p: Project) {
-    this.edited = false; this.pause(); this.p = p; this.file = 0; this.t = 0; this.filter = newFilter(); this.selTool = p.tools[0]?.num ?? 0; this.compare = { on: false, busy: false, result: null };
+    this.edited = false; this.xfBefore = null; this.xf = noTransform(); this.pause(); this.p = p; this.file = 0; this.t = 0; this.filter = newFilter(); this.selTool = p.tools[0]?.num ?? 0; this.compare = { on: false, busy: false, result: null };
     this.section.on = false;
     this.reparse(); this.statics(); this.drawSection(); this.view.look('iso'); this.render();
   }
