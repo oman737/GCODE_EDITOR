@@ -8,6 +8,8 @@ export interface InterpreterInput {
   machine: MachineConfig;
   offsets: OffsetTable;
   tools: Tool[];
+  /** View-only reading: H, D and machine positions are not needed and not drawn. */
+  simple?: boolean;
   /** Safety stops so that a looping program cannot hang the app. */
   maxBlocks?: number;
 }
@@ -65,6 +67,8 @@ class Interpreter {
   private feedWord = 0;
   private rpm = 0;
   private unitsSet = false;
+  /** Simple reading: axes that have been given a program position so far. */
+  private placed = new Set<AxisName>(); private placing = new Set<AxisName>();
   private spindle: -1 | 0 | 1 = 0;
   private tool = 0; private nextTool: number | null = null;
   private wcs = 'G54';
@@ -146,11 +150,12 @@ class Interpreter {
       if (this.comp) this.flushComp(false, 'Program ended');
     }
     const cuts = this.moves.filter(m => m.kind === 'feed' && !m.noCut), at = (m: Move) => ({ file: m.file, line: m.line });
-    if (this.moves.length && !this.unitsSet) this.diag('warning', 'UNITS', `The program never sets G20 or G21. It is read in ${this.inch ? 'inches' : 'millimetres'} (Setup > Control > Units at power-on)`, at(this.moves[0]));
+    if (this.input.simple) { /* set-up is not the point here */ }
+    else if (this.moves.length && !this.unitsSet) this.diag('warning', 'UNITS', `The program never sets G20 or G21. It is read in ${this.inch ? 'inches' : 'millimetres'} (Setup > Control > Units at power-on)`, at(this.moves[0]));
     const bare = cuts.find(m => m.tool === 0);
-    if (bare) this.diag('warning', 'TOOL', 'Cutting with no T and M6 before it, so nothing can be cut or checked. Choose the tool in Setup > At program start', at(bare));
+    if (bare && !this.input.simple) this.diag('warning', 'TOOL', 'Cutting with no T and M6 before it, so nothing can be cut or checked. Choose the tool in Setup > At program start', at(bare));
     const still = cuts.find(m => m.spindle === 0);
-    if (still) this.diag('warning', 'SPINDLE', 'Feed move with the spindle stopped: no M3 or M4 before it. If it is already turning when this program starts, say so in Setup > At program start', at(still));
+    if (still && !this.input.simple) this.diag('warning', 'SPINDLE', 'Feed move with the spindle stopped: no M3 or M4 before it. If it is already turning when this program starts, say so in Setup > At program start', at(still));
     if (this.noDot) {
       const { n, file, line, text } = this.noDot;
       this.diag('warning', 'DECIMAL', `${n} value(s) have no decimal point, first here: ${text}. Read as ${this.mc.noDecimal === 'units' ? 'whole mm / inch / degrees' : 'least increments (0.001 mm, 0.0001 in, 0.001 deg)'}; check this matches your control (Setup > Control)`, { file, line });
@@ -278,8 +283,18 @@ class Interpreter {
     this.m = { ...to };
   }
 
-  private lineTo(p: Pos, rapid: boolean) { this.p = { ...p }; this.send({ k: 'line', to: this.toMachine(p), rapid, meta: this.meta() }); }
-  private machineTo(to: Pos, rapid: boolean) { this.send({ k: 'line', to, rapid, meta: this.meta() }); }
+  private lineTo(p: Pos, rapid: boolean) {
+    this.p = { ...p };
+    const wayIn = this.input.simple && rapid && !this.comp && this.placed.size < 3;
+    for (const a of this.placing) this.placed.add(a);
+    this.placing.clear();
+    // The way in from an unknown start position is not drawn.
+    if (wayIn) { this.mu = this.toMachine(p); this.m = { ...this.mu }; return; }
+    this.send({ k: 'line', to: this.toMachine(p), rapid, meta: this.meta() });
+  }
+  private machineTo(to: Pos, rapid: boolean) {
+    if (this.input.simple) to = { ...this.mu, b: to.b };
+    this.send({ k: 'line', to, rapid, meta: this.meta() }); }
   private dwell(sec: number) { if (sec > 0) this.send({ k: 'dwell', to: { ...this.mu }, rapid: false, sec, meta: this.meta() }); }
 
   // ---------------------------------------------------------------- blocks
@@ -443,9 +458,10 @@ class Interpreter {
         const d = w.get('D')?.value ?? this.lastD;
         if (d === undefined) return skip('Cutter compensation without a D word', 'error', 'G41');
         const t = this.tools.get(d);
-        if (d !== 0 && !t) return skip(`D${d} is not in the tool table`, 'error', 'D');
+        if (this.input.simple) this.diag('info', 'G41', 'Cutter compensation: the programmed path is drawn, without the tool radius');
+        else if (d !== 0 && !t) return skip(`D${d} is not in the tool table`, 'error', 'D');
         this.lastD = d;
-        this.comp = { side, r: d === 0 ? 0 : dValue(t!), items: [], start: { ...this.m }, cancelling: false, plane: this.plane, idle: 0 };
+        this.comp = { side, r: d === 0 || this.input.simple ? 0 : dValue(t!), items: [], start: { ...this.m }, cancelling: false, plane: this.plane, idle: 0 };
       }
     }
 
@@ -494,6 +510,7 @@ class Interpreter {
   }
 
   private setLength(h: number, sign: 1 | -1) {
+    if (this.input.simple) return;
     if (h === 0) this.lenOff = 0;
     else {
       const t = this.tools.get(h);
@@ -509,7 +526,7 @@ class Interpreter {
   private toolChange() {
     if (this.nextTool === null) { this.diag('error', 'M6', 'M6 without a T number; the tool in the spindle is unchanged'); return; }
     if (this.comp) this.flushComp(false, 'Tool change');
-    if (!this.tools.has(this.nextTool) && this.nextTool !== 0) this.diag('error', 'T', `T${this.nextTool} is not in the tool table: its moves are drawn but it cannot cut or collide`);
+    if (!this.input.simple && !this.tools.has(this.nextTool) && this.nextTool !== 0) this.diag('error', 'T', `T${this.nextTool} is not in the tool table: its moves are drawn but it cannot cut or collide`);
     this.spindle = 0; this.cycle = null;
     if (this.mc.toolChangeZ !== 'none') {
       const z = (this.mc.toolChangeZ === 'home' ? this.mc.home : this.mc.ref2).z;
@@ -559,6 +576,7 @@ class Interpreter {
   }
   private target(dim: Dim): Pos {
     const t = { ...this.p };
+    for (const a of LIN) if (dim(a.toUpperCase()) !== undefined) this.placing.add(a);
     for (const a of LIN) {
       const v = dim(a.toUpperCase());
       if (v === undefined) continue;

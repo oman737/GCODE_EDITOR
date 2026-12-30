@@ -26,6 +26,13 @@ npm run preview
 
 Then open http://127.0.0.1:4173. Use `npm run dev` instead of the last two while changing the code.
 
+## Two modes
+
+- **View and edit** (the default): the toolpath in the program's own coordinates beside a G-code editor. The path redraws as you type. Click a path segment to jump to its line, or a line to see its move. Find and replace, undo (Ctrl+Z) and **Save program** are there. No machine, tool, stock or offsets are needed, and none are checked. All work offsets share one zero, moves to machine positions (G28, G30, G53) are left out, and G41/G42 show the programmed path.
+- **Machine simulation**: the full setup, cutting and collision checks described below. Edits made in the other mode carry over; the code is read-only here.
+
+## Machine simulation
+
 Pick a program from **Samples** to see everything working, then:
 
 1. **Open program** (or drop files). Choose several files if subprograms are separate; the first is the main program.

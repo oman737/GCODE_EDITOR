@@ -32,6 +32,14 @@ header .status { font-weight: 600; padding: 5px 10px; border-radius: 4px; border
 .ln.cur { background: var(--hi); } .ln.cur i, .ln.cur .no { color: var(--ink); }
 .empty { padding: 20px 16px; color: var(--mute); }
 
+.codebox { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#app.simple { grid-template-columns: minmax(300px, 34%) minmax(0, 1fr) 270px; } .simple .full-only, .simple .sect, .simple .simstate, #app:not(.simple) .simple-only { display: none; }
+.editor { flex: 1; min-height: 0; display: flex; flex-direction: column; } .findbar { display: flex; gap: 5px; padding: 6px 8px; border-bottom: 1px solid var(--line); } .findbar input { flex: 1; min-height: 32px; } .findbar button { padding: 4px 9px; }
+.edwrap { flex: 1; min-height: 0; display: flex; } .gut { width: 52px; flex: none; position: relative; overflow: hidden; background: #f6f7f4; border-right: 1px solid var(--line); }
+.gut div { position: absolute; left: 0; right: 0; height: 20px; padding-right: 8px; text-align: right; font: 13px/20px var(--mono); color: #7b7e78; border-right: 4px solid transparent; } .gut .info { border-color: #9fb2c8; } .gut .warn { border-color: #f0a400; } .gut .bad { border-color: var(--bad); color: var(--bad); font-weight: 700; background: var(--badbg); }
+.edarea { flex: 1; position: relative; overflow: hidden; } .hl { position: absolute; left: 0; right: 0; height: 20px; background: var(--hi); pointer-events: none; }
+.edarea textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; padding: 0 10px; resize: none; background: transparent; color: var(--ink); font: 14px/20px var(--mono); white-space: pre; overflow: auto; outline: none; tab-size: 4; } .edarea textarea::selection { background: #a9c8ee; }
+table.ext td { text-align: right; font-variant-numeric: tabular-nums; padding: 3px; }
 .dro { border-top: 1px solid var(--line); padding: 10px 14px 12px; }
 .dro table { width: 100%; border-collapse: collapse; } .dro th { text-align: right; font-weight: 400; font-size: 12px; color: var(--mute); padding: 0 0 2px; }
 .dro td { text-align: right; font: 600 19px/1.35 var(--mono); font-variant-numeric: tabular-nums; } .dro td.m { font-size: 14px; font-weight: 400; color: var(--mute); } .dro td:first-child { text-align: left; }

@@ -43,6 +43,10 @@ export class Viewport {
   private dirty = true;
   private toolKey = '';
   machineView = false;
+  /** View-only: just the path, with sizes taken from the path itself. */
+  simple = false;
+  private span = 100;
+  private dot = marker();
   private b = 0;
 
   constructor() {
@@ -70,7 +74,7 @@ export class Viewport {
     this.hi = fat('#1c1c1a', 6, 10); this.hi2 = fat('#ffd900', 3, 11);
     for (const l of [this.feed, this.rapid]) { l.frustumCulled = false; l.renderOrder = 5; }
     this.caps.visible = false;
-    this.work.add(this.table, this.zeros, this.chunks, this.caps, this.capPlane, this.feed, this.rapid, this.hi, this.hi2, this.tool);
+    this.work.add(this.table, this.zeros, this.chunks, this.caps, this.capPlane, this.feed, this.rapid, this.hi, this.hi2, this.tool, this.dot);
     this.makeControls('VMC');
     new ResizeObserver(() => this.resize()).observe(this.el);
     let down: [number, number] = [0, 0];
@@ -116,13 +120,16 @@ export class Viewport {
     }
     this.setB(this.b); this.redraw();
   }
+  /** Marks the current point in view-only mode. */
+  setDot(at: Vec3 | null, b = 0) { this.dot.visible = at !== null; if (at) { this.dot.position.set(...at); this.setB(b); } this.redraw(); }
   setZeros(list: { name: string; at: Vec3; b: number }[]) {
     disposeKids(this.zeros);
     for (const z of list) {
       const g = new THREE.Group(); g.position.set(...z.at);
       if (this.machine) g.rotation.y = toolAngleRad(z.b, this.machine);
-      const ax = new THREE.AxesHelper(18); (ax.material as THREE.Material).depthTest = false; ax.renderOrder = 8;
-      const s = label(z.name); s.position.set(3, 3, 6);
+      const size = this.simple ? this.span / 7 : 18;
+      const ax = new THREE.AxesHelper(size); (ax.material as THREE.Material).depthTest = false; ax.renderOrder = 8;
+      const s = label(z.name); s.position.set(size / 6, size / 6, size / 3);
       g.add(ax, s); this.zeros.add(g);
     }
     this.redraw();
@@ -185,6 +192,11 @@ export class Viewport {
       line.geometry = g;
       return map;
     };
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    geo.moves.forEach((m, i) => { if (m.kind === 'feed') for (let v = geo.first[i] * 3; v < geo.first[i + 1] * 3; v++) { const k = v % 3; lo[k] = Math.min(lo[k], geo.xyz[v]); hi[k] = Math.max(hi[k], geo.xyz[v]); } });
+    this.span = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 100; if (!Number.isFinite(this.span)) this.span = 100;
+    const dash = this.rapid.material as THREE.LineDashedMaterial;
+    dash.dashSize = this.simple ? this.span / 60 : 3; dash.gapSize = dash.dashSize * 0.8;
     this.feedMove = fill('feed', this.feed); this.rapidMove = fill('rapid', this.rapid);
     this.redraw();
   }
@@ -301,12 +313,12 @@ export class Viewport {
     return b;
   }
   look(v: 'iso' | 'top' | 'front' | 'right' | 'fit') {
-    const b = this.focusBox(), c = b.getCenter(new THREE.Vector3()), R = Math.max(30, b.getSize(new THREE.Vector3()).length() / 2), hmc = this.machine?.type === 'HMC';
+    const b = this.focusBox(), c = b.getCenter(new THREE.Vector3()), R = Math.max(this.simple ? this.span / 4 : 30, b.getSize(new THREE.Vector3()).length() / 2), hmc = this.machine?.type === 'HMC';
     const dirs = hmc ? { iso: [0.75, 0.6, 1], top: [0, 1, 0.001], front: [0, 0, 1], right: [1, 0, 0] } : { iso: [0.75, -1, 0.8], top: [0, -0.001, 1], front: [0, -1, 0], right: [1, 0, 0] };
     const d = v === 'fit' ? this.camera.position.clone().sub(this.controls.target).normalize() : new THREE.Vector3(...dirs[v] as Vec3).normalize();
     const D = R / Math.sin(this.camera.fov * Math.PI / 360) * Math.max(1, 1 / this.camera.aspect) * 1.3;
     this.controls.target.copy(c); this.camera.position.copy(c).addScaledVector(d, D);
-    this.camera.near = Math.max(0.5, D / 200); this.camera.far = D + 8000; this.camera.updateProjectionMatrix();
+    this.camera.near = this.simple ? D / 200 : Math.max(0.5, D / 200); this.camera.far = this.simple ? D * 60 : D + 8000; this.camera.updateProjectionMatrix();
     this.controls.update(); this.redraw();
   }
 }
@@ -323,6 +335,13 @@ function label(text: string): THREE.Sprite {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, sizeAttenuation: false }));
   s.scale.set(0.018 * c.width / c.height, 0.018, 1); s.center.set(0, 0); s.renderOrder = 9;
   return s;
+}
+function marker(): THREE.Sprite {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const x = c.getContext('2d')!; x.beginPath(); x.arc(32, 32, 24, 0, 7); x.fillStyle = '#ffd900'; x.fill(); x.lineWidth = 9; x.strokeStyle = '#1c1c1a'; x.stroke();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, sizeAttenuation: false }));
+  s.scale.set(0.011, 0.011, 1); s.renderOrder = 12; s.visible = false; return s;
 }
 function hatch(): THREE.Texture {
   const c = document.createElement('canvas'); c.width = c.height = 64;

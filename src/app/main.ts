@@ -1,10 +1,12 @@
 import './style.css';
 import { h, download, pickFiles, toast } from './dom';
+import { Editor } from './editor';
 import { CodeView } from './codeView';
 import { Viewport, type Section } from './viewport';
-import { toolColor, CRASH } from './colors';
-import { fmt, panel, TABS, unit, type Tab } from './panels';
+import { PALETTE, toolColor, CRASH } from './colors';
+import { fmt, panel, SIMPLE_TABS, TABS, tabLabel, unit, type Tab } from './panels';
 import type { Ctx, Issue, What } from './state';
+import { readSimple } from '../core/simple';
 import { interpret } from '../core/interpreter';
 import { tipInTable } from '../core/kinematics';
 import { bounds } from '../core/mesh';
@@ -17,6 +19,7 @@ import type { FromWorker } from '../worker/sim.worker';
 import { SAMPLES } from '../samples';
 
 const STORE = 'mill-check-project';
+const MODE = 'mill-check-mode';
 const SPEEDS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
 const newFilter = (): Filter => ({ tools: new Set(), ops: new Set(), wcs: new Set(), bs: new Set(), rapids: true, feeds: true });
 
@@ -26,6 +29,9 @@ class App implements Ctx {
   geo = new PathGeometry([], [], this.p.machine);
   filter = newFilter();
   inch = false;
+  simple = true;
+  private edited = false;
+  private editor = new Editor(t => this.textEdited(t), l => this.gotoLine(this.file, l, false));
   travel: Issue[] = [];
   simIssues: Issue[] = [];
   selTool = 1;
@@ -43,16 +49,18 @@ class App implements Ctx {
   private curMove = -1;
   private section: Section = { on: false, axis: 'x', at: 0, flip: false };
   private timer: Record<string, number> = {};
-  private el!: Record<'files' | 'dro' | 'tabs' | 'side' | 'status' | 'time' | 'note' | 'sect' | 'simstate' | 'play' | 'simbtn' | 'center' | 'unit', HTMLElement>;
+  private el!: Record<'files' | 'dro' | 'tabs' | 'side' | 'status' | 'time' | 'mode' | 'savebtn' | 'code' | 'note' | 'sect' | 'simstate' | 'play' | 'simbtn' | 'center' | 'unit', HTMLElement>;
   private tl!: HTMLCanvasElement;
 
   constructor() {
     this.build();
-    this.view.onPick = (m, tau) => { this.pause(); const mv = this.geo.moves[m]; this.seek(mv.t0 + mv.dt * tau, m); };
+    this.view.onPick = (m, tau) => { this.pause(); this.editor.flush(); const mv = this.geo.moves[m]; if (!mv) return; this.seek(mv.t0 + mv.dt * tau, m); if (this.simple) this.editor.focusLine(mv.line); };
+    try { this.simple = localStorage.getItem(MODE) !== 'full'; } catch { /* storage blocked: start in the simple view */ }
+    window.addEventListener('beforeunload', ev => { this.editor.flush(); if (this.edited) ev.preventDefault(); });
     let stored: string | null = null;
     try { stored = localStorage.getItem(STORE); } catch { /* storage blocked: start empty */ }
     if (stored) try { this.p = deserialize(stored); this.selTool = this.p.tools[0]?.num ?? 0; if (stored.includes('"f32":""')) toast('Settings restored. STL files are not remembered: load them again in the Stock tab, or open a saved project'); } catch { /* unreadable autosave: start empty */ }
-    this.reparse(); this.statics(); this.view.look('iso'); this.showChanged();
+    this.applyMode();
     let last = performance.now();
     const loop = (now: number) => { requestAnimationFrame(loop); const dt = Math.min(0.1, (now - last) / 1000); last = now; if (this.playing) this.tick(dt); };
     requestAnimationFrame(loop);
@@ -63,14 +71,16 @@ class App implements Ctx {
     const e = {} as App['el'];
     const btn = (label: string, on: () => void, cls = '', title?: string) => h('button', { class: cls, onclick: on, title }, label);
     const sample = h('select', { 'aria-label': 'Open a sample' }, h('option', { value: '' }, 'Samples'), ...SAMPLES.map((s, i) => h('option', { value: i }, s.name)));
-    sample.onchange = () => { if (sample.value !== '') this.load(SAMPLES[+sample.value].make()); sample.value = ''; };
-    const top = h('header', {}, h('h1', {}, 'Mill Check'),
+    sample.className = 'full-only';
+    sample.onchange = () => { if (sample.value !== '' && this.mayDiscard()) this.load(SAMPLES[+sample.value].make()); sample.value = ''; };
+    const top = h('header', {}, h('h1', {}, 'Mill Check'), e.mode = h('div', { class: 'seg' }),
       btn('Open program', async () => this.openFiles(await pickFiles('.nc,.tap,.txt,.cnc,.ngc,.eia,.min,.mpf,.ptp,*', true)), 'main', 'Several files may be chosen; the first is the main program, the others are searched for subprograms'),
-      sample, btn('Open project', async () => { const [f] = await pickFiles('.json'); if (f) this.openProject(await f.text()); }),
-      btn('Save project', () => download('mill-check-project.json', serialize(this.p), 'application/json'), '', 'Program, setup, tools, offsets and STL files in one file on your disk'),
-      e.unit = btn('Show inch', () => { this.inch = !this.inch; this.el.unit.textContent = this.inch ? 'Show mm' : 'Show inch'; this.render(); this.drawDro(); this.drawSection(); }),
+      e.savebtn = btn('Save program', () => this.saveProgram(), 'simple-only', 'Saves the G-code exactly as shown in the editor'),
+      sample, btn('Open project', async () => { const [f] = await pickFiles('.json'); if (f && this.mayDiscard()) this.openProject(await f.text()); }, 'full-only'),
+      btn('Save project', () => download('mill-check-project.json', serialize(this.p), 'application/json'), 'full-only', 'Program, setup, tools, offsets and STL files in one file on your disk'),
+      e.unit = btn('Show inch', () => { this.inch = !this.inch; this.el.unit.textContent = this.inch ? 'Show mm' : 'Show inch'; this.render(); this.drawDro(); this.drawSection(); }, 'full-only'),
       h('span', { class: 'gap' }), e.simbtn = btn('Cutting simulation: off', () => this.setSim(!this.sim.on)), e.status = h('button', { class: 'status', onclick: () => this.setTab('Checks') }));
-    const left = h('section', { class: 'left' }, e.files = h('div', { class: 'files', role: 'tablist' }), this.code.el, e.dro = h('div', { class: 'dro' }));
+    const left = h('section', { class: 'left' }, e.files = h('div', { class: 'files', role: 'tablist' }), e.code = h('div', { class: 'codebox' }), e.dro = h('div', { class: 'dro' }));
     const views = h('div', { class: 'seg' }, ...(['iso', 'top', 'front', 'right', 'fit'] as const).map(v => btn({ iso: 'Iso', top: 'Top', front: 'Front', right: 'Right', fit: 'Fit' }[v], () => this.view.look(v))));
     const center = h('main', { class: 'center' }, this.view.el, h('div', { class: 'vtools' }, views, e.sect = h('div', { class: 'sect' })), e.note = h('div', {}));
     const side = h('section', { class: 'side' }, e.tabs = h('div', { class: 'tabs', role: 'tablist' }), e.side = h('div', { class: 'panel' }));
@@ -98,10 +108,49 @@ class App implements Ctx {
     });
     this.drawSection();
   }
+  private applyMode() {
+    document.getElementById('app')!.classList.toggle('simple', this.simple);
+    this.el.mode.replaceChildren(...([[true, 'View and edit'], [false, 'Machine simulation']] as const).map(([v, l]) => h('button', { class: v === this.simple ? 'on' : '', 'aria-pressed': v === this.simple ? 'true' : 'false', onclick: () => this.setMode(v) }, l)));
+    this.el.code.replaceChildren(this.simple ? this.editor.el : this.code.el);
+    if (this.simple && !SIMPLE_TABS.includes(this.tab)) this.tab = 'Checks';
+    if (this.simple) this.section.on = false; else if (this.el.unit) { this.inch = false; this.el.unit.textContent = 'Show inch'; }
+    this.view.simple = this.simple; this.filter = newFilter(); this.curMove = -1; this.t = 0;
+    this.reparse(); this.statics(); this.drawSection(); this.view.look('iso'); this.render();
+  }
+  private setMode(simple: boolean) {
+    if (simple === this.simple) return;
+    this.pause(); this.editor.flush(); this.simple = simple;
+    try { localStorage.setItem(MODE, simple ? 'simple' : 'full'); } catch { /* not remembered */ }
+    this.applyMode();
+  }
+  color(tool: number): string {
+    if (!this.simple) return toolColor(tool, this.p.tools);
+    const i = [...new Set(this.res.operations.map(o => o.tool))].indexOf(tool);
+    return PALETTE[Math.max(0, i) % PALETTE.length];
+  }
+  /** Typing in the editor. Line endings of the original file are kept. */
+  private textEdited(text: string) {
+    const f = this.p.files[this.file];
+    if (f) { if (f.text.includes('\r\n')) text = text.replace(/\n/g, '\r\n'); if (text === f.text) return; f.text = text; } else this.p.files = [{ name: 'program.nc', text }];
+    this.edited = true;
+    this.reparse(true); this.render();
+  }
+  private async saveProgram() {
+    this.editor.flush();
+    const f = this.p.files[this.file];
+    if (!f) { toast('There is no program to save'); return; }
+    if (f.text.includes('\ufffd')) toast('Some characters in this file could not be read when it was opened and will be saved as \ufffd. Check the comments', true);
+    const pick = (window as unknown as { showSaveFilePicker?: (o: object) => Promise<{ name: string; createWritable(): Promise<{ write(s: string): Promise<void>; close(): Promise<void> }> }> }).showSaveFilePicker;
+    if (pick) {
+      try { const to = await pick({ suggestedName: f.name }), w = await to.createWritable(); await w.write(f.text); await w.close(); f.name = to.name; toast(`Saved ${to.name}`); }
+      catch (e) { if ((e as Error).name !== 'AbortError') toast(`Not saved: ${(e as Error).message}`, true); return; }
+    } else download(f.name, f.text, 'text/plain');
+    this.edited = false; this.fileTabs();
+  }
   private setTab(t: Tab) { this.tab = t; this.render(); }
   render() {
     const y = this.el.side.scrollTop, same = this.el.side.dataset.tab === this.tab;
-    this.el.tabs.replaceChildren(...TABS.map(t => h('button', { role: 'tab', 'aria-selected': t === this.tab ? 'true' : 'false', onclick: () => this.setTab(t) }, t)));
+    this.el.tabs.replaceChildren(...(this.simple ? SIMPLE_TABS : TABS).map(t => h('button', { role: 'tab', 'aria-selected': t === this.tab ? 'true' : 'false', onclick: () => this.setTab(t) }, tabLabel(t, this.simple))));
     const n = panel(this.tab, this); n.dataset.tab = this.tab;
     this.el.side.replaceWith(n); this.el.side = n;
     if (same) n.scrollTop = y;
@@ -112,12 +161,12 @@ class App implements Ctx {
     const warn = this.res.diagnostics.filter(d => d.severity === 'warning').length, s = this.el.status;
     s.className = 'status ' + (bad ? 'bad' : warn ? 'warn' : 'good');
     s.textContent = !this.p.files.length ? 'No program' : bad ? `${bad} problem${bad > 1 ? 's' : ''}` : warn ? `${warn} warning${warn > 1 ? 's' : ''}` : 'No problems found';
-    this.el.simbtn.textContent = `Cutting simulation: ${this.sim.on ? 'on' : 'off'}`; this.el.simbtn.className = this.sim.on ? 'on' : '';
+    this.el.simbtn.textContent = `Cutting simulation: ${this.sim.on ? 'on' : 'off'}`; this.el.simbtn.className = 'full-only' + (this.sim.on ? ' on' : '');
     const first = this.res.moves.find(m => m.unverified);
     this.el.note.replaceChildren(
       ...(first ? [h('div', { class: 'note bad' }, `Not trustworthy from line ${first.line}: an earlier block was not executed. `, h('button', { onclick: () => this.setTab('Checks') }, 'See why'))] : []),
-      ...(!first && this.pathMissesStock() ? [h('div', { class: 'note bad' }, 'The cutting path does not reach the stock. ', h('button', { onclick: () => this.setTab('Offsets') }, 'Set the work offset'))] : []),
-      h('div', { class: 'note' }, 'Not a substitute for a dry run. ', h('button', { onclick: () => this.setTab('Not checked') }, 'What this does not check')));
+      ...(!first && !this.simple && this.pathMissesStock() ? [h('div', { class: 'note bad' }, 'The cutting path does not reach the stock. ', h('button', { onclick: () => this.setTab('Offsets') }, 'Set the work offset'))] : []),
+      this.simple ? h('div', { class: 'note' }, 'Programmed path only. Nothing is checked against the machine, tool or stock.') : h('div', { class: 'note' }, 'Not a substitute for a dry run. ', h('button', { onclick: () => this.setTab('Not checked') }, 'What this does not check')));
   }
   /** True when no feed move comes near the stock, which nearly always means a work offset is not set. */
   private pathMissesStock(): boolean {
@@ -140,8 +189,11 @@ class App implements Ctx {
   }
 
   // ------------------------------------------------------------------ files
+  private mayDiscard() { return !this.edited || confirm('The program has changes that are not saved to a file. Open another one and lose them?'); }
   private async openFiles(files: File[]) {
     if (!files.length) return;
+    this.editor.flush();
+    if (!this.mayDiscard()) return;
     const nc: SourceFile[] = [];
     for (const f of files) {
       if (/\.stl$/i.test(f.name)) { toast('Load STL files from the Stock tab, so it is clear what each one is', true); continue; }
@@ -150,11 +202,12 @@ class App implements Ctx {
       if (text.includes('\u0000')) { toast(`${f.name} is not a text file`, true); continue; }
       nc.push({ name: f.name, text });
     }
-    if (nc.length) { this.p.files = nc; this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit'); }
+    if (nc.length) {
+      this.edited = false; this.p.files = nc; this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); this.view.look('fit'); }
   }
   private openProject(text: string) { try { this.load(deserialize(text)); } catch (e) { toast((e as Error).message, true); } }
   private load(p: Project) {
-    this.pause(); this.p = p; this.file = 0; this.t = 0; this.filter = newFilter(); this.selTool = p.tools[0]?.num ?? 0; this.compare = { on: false, busy: false, result: null };
+    this.edited = false; this.pause(); this.p = p; this.file = 0; this.t = 0; this.filter = newFilter(); this.selTool = p.tools[0]?.num ?? 0; this.compare = { on: false, busy: false, result: null };
     this.section.on = false;
     this.reparse(); this.statics(); this.drawSection(); this.view.look('iso'); this.render();
   }
@@ -173,24 +226,27 @@ class App implements Ctx {
     }, 120);
     this.save();
   }
-  private reparse() {
+  private reparse(typing = false) {
     const p = this.p;
     this.res = interpret({ files: p.files, machine: p.machine, offsets: p.offsets, tools: p.tools });
     this.geo = new PathGeometry(this.res.moves, p.tools, p.machine);
-    this.travel = checkTravel(this.res.moves, p.machine).map(i => {
+    if (this.simple) { const s = readSimple(p.files, p.machine); this.res = s.res; this.geo = s.geo; this.inch = s.res.units === 'inch'; }
+    this.travel = (this.simple ? [] : checkTravel(this.res.moves, p.machine)).map(i => {
       const m = this.res.moves[i.move];
       return { type: 'Over-travel', move: i.move, file: m.file, line: m.line, message: `${i.axis} reaches ${fmt(i.value, this)}, limit ${fmt(i.limit, this)} ${unit(this)} (machine)` };
     });
     this.fileTabs();
-    this.code.setText(p.files[this.file]?.text ?? '');
+    if (!this.simple) this.code.setText(p.files[this.file]?.text ?? ''); else if (!typing) this.editor.setText(p.files[this.file]?.text ?? '');
     this.marks();
-    this.view.setMachine(p.machine);
-    this.view.setPath(this.geo, this.filter, n => toolColor(n, p.tools));
+    this.view.setMachine(this.geo.machine);
+    this.view.setPath(this.geo, this.filter, n => this.color(n));
     this.zeros();
     this.t = Math.min(this.t, this.res.totalTime); this.curMove = -1;
-    this.resetSim(); this.seek(this.t); this.drawTimeline(); this.drawStatus(); this.save();
+    this.resetSim(); this.quiet = typing; this.seek(this.t); this.quiet = false; this.drawTimeline(); this.drawStatus(); this.save();
   }
+  private quiet = false;
   private zeros() {
+    if (this.simple) { this.view.setZeros([{ name: 'X0 Y0 Z0', at: [0, 0, 0], b: 0 }]); return; }
     const seen = new Map<string, { name: string; at: [number, number, number]; b: number }>(), { offsets: o, machine: m } = this.p;
     for (const mv of this.res.moves) {
       const b = moveB(mv);
@@ -201,41 +257,47 @@ class App implements Ctx {
     this.view.setZeros([...seen.values()]);
   }
   private statics() {
-    this.view.setStatic('stock', placedStock(this.p)); this.view.setStatic('part', placedPart(this.p)); this.view.setStatic('fixture', placedFixture(this.p));
+    const on = !this.simple;
+    this.view.setStatic('stock', on ? placedStock(this.p) : null); this.view.setStatic('part', on ? placedPart(this.p) : null); this.view.setStatic('fixture', on ? placedFixture(this.p) : null);
     this.resetSim(); this.showChanged(); this.save();
   }
   private marks() {
     const iss = new Map<number, string>();
     for (const i of [...this.travel, ...this.simIssues]) if (i.file === this.file) iss.set(i.line, (iss.get(i.line) ? iss.get(i.line) + '\n' : '') + `${i.type}: ${i.message}`);
+    if (this.simple) { this.editor.setMarks(this.res.diagnostics.filter(d => d.file === this.file)); return; }
     this.code.setMarks(this.res.diagnostics.filter(d => d.file === this.file), iss);
   }
   private showFile(i: number) {
     if (i === this.file) return;
-    this.file = i; this.code.setText(this.p.files[i].text); this.marks();
+    this.editor.flush();
+    this.file = i; if (this.simple) this.editor.setText(this.p.files[i].text); else this.code.setText(this.p.files[i].text); this.marks();
     this.fileTabs();
   }
   private fileTabs() {
     const f = this.p.files;
-    this.el.files.replaceChildren(...(f.length ? f.map((x, i) => h('button', { role: 'tab', 'aria-selected': i === this.file ? 'true' : 'false', title: i ? 'Searched for subprograms' : 'Main program', onclick: () => this.showFile(i) }, x.name)) : [h('span', { class: 'empty' }, 'Open a program or drop it here.')]),
+    this.el.files.replaceChildren(...(f.length ? f.map((x, i) => h('button', { role: 'tab', 'aria-selected': i === this.file ? 'true' : 'false', title: i ? 'Searched for subprograms' : 'Main program', onclick: () => this.showFile(i) }, x.name + (this.simple && this.edited && i === this.file ? ' (edited)' : ''))) : [h('span', { class: 'empty' }, 'Open a program or drop it here.')]),
       ...(this.file > 0 ? [h('button', { onclick: () => { f.unshift(...f.splice(this.file, 1)); this.file = 0; this.filter = newFilter(); this.t = 0; this.reparse(); this.render(); } }, 'Use as main program')] : []));
   }
-  filterChanged() { this.view.setPath(this.geo, this.filter, n => toolColor(n, this.p.tools)); }
+  filterChanged() { this.view.setPath(this.geo, this.filter, n => this.color(n)); }
   showChanged() {
     const s = this.show;
-    this.view.show('path', s.path); this.view.pathOnTop(s.onTop); this.view.show('part', s.part); this.view.show('fixture', s.fixture); this.view.show('tool', s.tool); this.view.show('table', s.table); this.view.show('zeros', s.zeros);
-    this.view.show('stock', s.stock && (!this.sim.on || !!this.sim.error)); this.view.show('chunks', s.stock && this.sim.on);
-    this.view.machineView = s.machineView; this.drawTool();
+    this.view.show('path', s.path); this.view.pathOnTop(s.onTop); this.view.show('part', s.part); this.view.show('fixture', s.fixture); this.view.show('tool', s.tool); this.view.show('table', s.table && !this.simple); this.view.show('zeros', s.zeros);
+    this.view.show('stock', s.stock && (!this.sim.on || !!this.sim.error)); this.view.show('chunks', s.stock && this.sim.on && !this.simple);
+    this.view.machineView = s.machineView && !this.simple; this.drawTool();
   }
 
   // ------------------------------------------------------------------ playback
   goto(file: number, line: number, move?: number) {
     this.showFile(file);
     if (move !== undefined) { this.pause(); const m = this.geo.moves[move]; this.seek(m.t0 + m.dt, move); } else this.gotoLine(file, line);
+    if (this.simple) this.editor.focusLine(line);
   }
-  private gotoLine(file: number, line: number) {
-    this.pause();
+  private gotoLine(file: number, line: number, scroll = true) {
+    this.pause(); this.quiet = !scroll;
     const i = this.geo.moves.findIndex(m => m.file === file && m.line === line);
-    if (i >= 0) this.seek(this.geo.moves[i].t0 + this.geo.moves[i].dt, i); else this.code.setCurrent(line);
+    if (i >= 0) this.seek(this.geo.moves[i].t0 + this.geo.moves[i].dt, i); else { this.code.setCurrent(line); this.editor.setCurrent(line, scroll); this.view.highlight(null); }
+    if (i >= 0) this.editor.setCurrent(line, scroll);
+    this.quiet = false;
   }
   private toggle() {
     if (this.playing) return this.pause();
@@ -246,7 +308,7 @@ class App implements Ctx {
   private pause() { this.playing = false; if (this.el) this.el.play.textContent = '▶'; }
   private tick(dt: number) {
     // Playback waits for the cutting to keep up, so the tool never runs ahead of the stock by more than a blink.
-    if (this.sim.on && !this.sim.error && (!this.sim.ready || this.t - this.simTime > Math.max(0.05, 0.15 * this.speed))) return;
+    if (this.sim.on && !this.simple && !this.sim.error && (!this.sim.ready || this.t - this.simTime > Math.max(0.05, 0.15 * this.speed))) return;
     const t = this.t + dt * this.speed;
     if (t >= this.res.totalTime) { this.seek(this.res.totalTime); this.pause(); } else this.seek(t);
   }
@@ -264,7 +326,7 @@ class App implements Ctx {
     const i = this.geo.moves.length ? move ?? this.geo.moveAt(this.t) : -1;
     if (i !== this.curMove) {
       this.curMove = i;
-      if (i >= 0) { const m = this.geo.moves[i]; this.showFile(m.file); this.code.setCurrent(m.line); }
+      if (i >= 0) { const m = this.geo.moves[i]; this.showFile(m.file); this.code.setCurrent(m.line); if (!this.quiet) this.editor.setCurrent(m.line); }
       this.view.highlight(i >= 0 ? i : null);
     }
     this.drawTool(); this.drawDro(); this.drawHead(); this.simSeek();
@@ -275,22 +337,24 @@ class App implements Ctx {
     return this.geo.atTau(i, m.dt > 0 ? Math.min(1, Math.max(0, (this.t - m.t0) / m.dt)) : 1);
   }
   private drawTool() {
-    const p = this.point(); if (!p) { this.view.setTool(null, [0, 0, 0], 0, ''); return; }
+    const p = this.point(); if (!p) { this.view.setTool(null, [0, 0, 0], 0, ''); this.view.setDot(null); return; }
+    if (this.simple) { this.view.setTool(null, p.tip, p.gauge.b, ''); this.view.setDot(p.tip, p.gauge.b); return; }
+    this.view.setDot(null);
     const t = this.p.tools.find(t => t.num === this.geo.moves[p.move].tool) ?? null;
     this.view.setTool(t, p.tip, p.gauge.b, t ? toolColor(t.num, this.p.tools) : '');
   }
   private drawDro() {
-    const p = this.point(), hmc = this.p.machine.type === 'HMC';
+    const p = this.point(), hmc = this.geo.machine.type === 'HMC';
     if (!p) { this.el.dro.replaceChildren(h('span', { class: 'hint' }, 'Position appears here once a program is open.')); this.el.time.textContent = '0:00 / 0:00'; return; }
-    const m = this.geo.moves[p.move], w = this.p.offsets[m.wcs], e = this.p.offsets.EXT, L = this.geo.toolLength(m.tool), g = p.gauge;
+    const m = this.geo.moves[p.move], none = { x: 0, y: 0, z: 0, b: 0 }, w = this.simple ? none : this.p.offsets[m.wcs], e = this.simple ? none : this.p.offsets.EXT, L = this.geo.toolLength(m.tool), g = p.gauge;
     const rows: [string, number, number, boolean][] = [['X', g.x - w.x - e.x, g.x, true], ['Y', g.y - w.y - e.y, g.y, true], ['Z', g.z - L - w.z - e.z, g.z, true]];
     if (hmc) rows.push(['B', norm360(g.b - w.b - e.b), norm360(g.b), false]);
     const tool = this.p.tools.find(t => t.num === m.tool);
     const dd = (l: string, v: string, wide = false) => [h('dt', {}, l), h('dd', { class: wide ? 'wide' : '', title: v }, v)];
-    this.el.dro.replaceChildren(h('table', {}, h('tr', {}, h('th', {}), h('th', {}, `Tip in ${m.wcs}`), h('th', {}, 'Machine')),
-      ...rows.map(([a, v, mm, len]) => h('tr', {}, h('td', {}, a), h('td', {}, len ? fmt(v, this) : v.toFixed(3)), h('td', { class: 'm' }, len ? fmt(mm, this) : mm.toFixed(3))))),
-      h('dl', {}, ...dd('Tool', m.tool ? `T${m.tool} ${tool?.name ?? '(not in tool table)'}` : 'None', true), ...dd('Operation', this.res.operations[m.op]?.name ?? '', true),
-        ...dd('Feed', m.kind === 'rapid' ? 'Rapid' : m.kind === 'dwell' ? 'Dwell' : m.kind === 'toolchange' ? 'Tool change' : `${fmt(m.feed, this, this.inch ? 2 : 0)} ${unit(this)}/min`, true), ...dd('Spindle', m.spindle ? `${m.rpm} rpm ${m.spindle > 0 ? 'CW' : 'CCW'}` : 'Stopped', true)));
+    this.el.dro.replaceChildren(h('table', {}, this.simple ? null : h('tr', {}, h('th', {}), h('th', {}, `Tip in ${m.wcs}`), h('th', {}, 'Machine')),
+      ...rows.map(([a, v, mm, len]) => h('tr', {}, h('td', {}, a), h('td', {}, len ? fmt(v, this, this.simple ? 4 : undefined) : v.toFixed(3)), this.simple ? null : h('td', { class: 'm' }, len ? fmt(mm, this) : mm.toFixed(3))))),
+      h('dl', {}, ...dd('Tool', m.tool ? this.simple ? `T${m.tool}` : `T${m.tool} ${tool?.name ?? '(not in tool table)'}` : 'None', true), ...dd('Operation', this.res.operations[m.op]?.name ?? '', true),
+        ...dd('Feed', m.kind === 'rapid' ? 'Rapid' : m.kind === 'dwell' ? 'Dwell' : m.kind === 'toolchange' ? 'Tool change' : this.simple ? `F${fmt(m.feed, this, 2)}` : `${fmt(m.feed, this, this.inch ? 2 : 0)} ${unit(this)}/min`, true), ...dd('Spindle', m.spindle ? `${m.rpm} rpm ${m.spindle > 0 ? 'CW' : 'CCW'}` : 'Stopped', true)));
   }
   private drawHead() {
     const f = (s: number) => { s = Math.floor(s + 1e-6); const H = Math.floor(s / 3600), M = Math.floor(s / 60) % 60, S = String(s % 60).padStart(2, '0'); return H ? `${H}:${String(M).padStart(2, '0')}:${S}` : `${M}:${S}`; };
@@ -307,7 +371,7 @@ class App implements Ctx {
     const x = b.getContext('2d')!, T = this.res.totalTime || 1;
     x.fillStyle = '#e3e4e0'; x.fillRect(0, H * 0.32, W, H * 0.36);
     for (const m of this.res.moves) {
-      x.fillStyle = toolColor(m.tool, this.p.tools);
+      x.fillStyle = this.color(m.tool);
       const a = m.t0 / T * W, w = Math.max(0.5, m.dt / T * W);
       if (m.kind === 'rapid' || m.kind === 'toolchange') x.fillRect(a, H * 0.47, w, H * 0.06); else x.fillRect(a, H * 0.32, w, H * 0.36);
     }
@@ -337,7 +401,7 @@ class App implements Ctx {
     const s = this.sim;
     s.ready = false; s.done = false; s.error = ''; s.warnings = []; this.simIssues = []; this.compare = { on: false, busy: false, result: null }; this.simTime = 0; this.settled = false;
     this.client.stop();
-    if (!s.on) { this.view.clearChunks(); this.simLabel(); return; }
+    if (!s.on || this.simple) { this.view.clearChunks(); this.simLabel(); return; }
     // Setup, stock and program often change together; build once.
     this.timer.sim2 = window.setTimeout(() => {
       const p = this.p, stock = placedStock(p);
@@ -349,7 +413,7 @@ class App implements Ctx {
     this.simLabel(); this.marks(); this.drawTimeline();
   }
   private simSeek() {
-    if (!this.sim.on || this.curMove < 0) return;
+    if (!this.sim.on || this.simple || this.curMove < 0) return;
     if (this.compare.on) { this.compare = { on: false, busy: false, result: null }; this.client.send({ k: 'compare', on: false, tolerance: 0 }); if (this.tab === 'Compare') this.render(); }
     const m = this.geo.moves[this.curMove], f = m.dt > 0 ? (this.t - m.t0) / m.dt : 1, tau = f > 1 - 1e-6 ? 1 : Math.max(0, f);
     this.settled = false;
@@ -387,7 +451,7 @@ class App implements Ctx {
   }
   private simLabel() {
     const s = this.sim;
-    this.el.simstate.textContent = !s.on ? 'Path only' : s.error ? 'Simulation error' : !s.ready ? 'Preparing stock…' : this.settled ? 'Cut up to here' : 'Cutting…';
+    this.el.simstate.textContent = this.simple ? '' : !s.on ? 'Path only' : s.error ? 'Simulation error' : !s.ready ? 'Preparing stock…' : this.settled ? 'Cut up to here' : 'Cutting…';
     this.el.simstate.title = s.error;
   }
 }

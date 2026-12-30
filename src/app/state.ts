@@ -13,6 +13,9 @@ export interface Ctx {
   geo: PathGeometry;
   filter: Filter;
   inch: boolean;
+  /** View-and-edit mode: no machine, offsets, tools or cutting. */
+  simple: boolean;
+  color(tool: number): string;
   travel: Issue[];
   simIssues: Issue[];
   selTool: number;

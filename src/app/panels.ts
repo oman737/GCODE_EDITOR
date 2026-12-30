@@ -13,6 +13,9 @@ import { dValue, gaugeLength, hValue, type HolderSection, type MachineConfig, ty
 export type Tab = 'Checks' | 'Setup' | 'Offsets' | 'Tools' | 'Stock' | 'Show' | 'Compare' | 'Not checked';
 export const TABS: Tab[] = ['Checks', 'Setup', 'Offsets', 'Tools', 'Stock', 'Show', 'Compare', 'Not checked'];
 
+export const SIMPLE_TABS: Tab[] = ['Checks', 'Show'];
+export const tabLabel = (t: Tab, simple: boolean) => simple && t === 'Checks' ? 'Problems' : t;
+
 export const fmt = (v: number, c: Ctx, d = c.inch ? 4 : 3) => ((c.inch ? v / 25.4 : v) + 0).toFixed(d).replace(/^-(0\.?0*)$/, '$1');
 export const unit = (c: Ctx) => (c.inch ? 'in' : 'mm');
 export const vol = (v: number, c: Ctx) => c.inch ? (v / 16387.064).toFixed(4) + ' in³' : v >= 1e5 ? (v / 1000).toFixed(2) + ' cm³' : v.toFixed(1) + ' mm³';
@@ -65,6 +68,17 @@ function checks(c: Ctx, add: Add) {
   add(bad.length ? list(bad.map(x => ({ cls: x.severity, tag: x.severity === 'unsupported' ? 'Unsupported' : '', msg: x.message, file: x.file, line: x.line })))
     : h('p', { class: 'hint' }, c.p.files.length ? 'None. Every code in the program was read.' : 'Open a program to check it.'));
   if (c.res.moves.some(m => m.unverified)) add(h('p', { class: 'err' }, 'Moves after an unread block are drawn in magenta: their position depends on something this app did not execute.'));
+  if (c.simple) {
+    if (rest.length) add(h('h2', {}, 'Warnings and notes'), list(rest.map(x => ({ cls: x.severity, tag: '', msg: x.message, file: x.file, line: x.line }))));
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    let len = 0;
+    c.geo.moves.forEach((m, i) => { if (m.kind !== 'feed') return; len += m.length; for (let v = c.geo.first[i] * 3; v < c.geo.first[i + 1] * 3; v++) { const k = v % 3; lo[k] = Math.min(lo[k], c.geo.xyz[v]); hi[k] = Math.max(hi[k], c.geo.xyz[v]); } });
+    if (hi[0] >= lo[0]) add(h('h2', {}, 'Cutting moves reach'), h('table', { class: 't ext' }, h('tr', {}, h('th', {}, ''), h('th', {}, 'Min'), h('th', {}, 'Max')),
+      ...['X', 'Y', 'Z'].map((a, k) => h('tr', {}, h('td', {}, a), h('td', {}, fmt(lo[k], c, 4)), h('td', {}, fmt(hi[k], c, 4))))),
+      h('p', { class: 'hint' }, `Cutting length ${fmt(len, c, 1)}. Numbers are in the program's own units.`));
+    add(h('p', { class: 'hint' }, 'This view draws the programmed path only. Work offsets all share one zero, and moves to machine positions (G28, G30, G53) are left out. Tool size, collisions and travel limits are not checked.'));
+    return;
+  }
   add(h('h2', {}, 'Over-travel'), c.travel.length ? list(byLine(c.travel)) : h('p', { class: 'hint' }, 'None within the limits in Setup.'));
   add(h('h2', {}, 'Collisions and rapids through stock'));
   if (!c.sim.on) add(h('p', { class: 'hint' }, 'Turn on the cutting simulation to check these.'), h('button', { onclick: () => c.setSim(true) }, 'Turn on simulation'));
@@ -242,7 +256,8 @@ function stock(c: Ctx, add: Add) {
 function show(c: Ctx, add: Add) {
   const s = c.show, sc = () => c.showChanged(), f = c.filter, fc = () => c.filterChanged();
   const tg = (k: keyof Ctx['show'], l: string) => check(l, s[k], v => { s[k] = v; sc(); });
-  add(h('h2', {}, 'In the view'), tg('path', 'Toolpath'), tg('onTop', 'Draw path in front of the stock'), tg('stock', 'Stock'), tg('part', 'Finished part'), tg('fixture', 'Fixture'), tg('tool', 'Tool and holder'), tg('table', 'Table'), tg('zeros', 'Program zeros'),
+  if (c.simple) add(h('h2', {}, 'In the view'), tg('path', 'Toolpath'), tg('zeros', 'Program zero'));
+  else add(h('h2', {}, 'In the view'), tg('path', 'Toolpath'), tg('onTop', 'Draw path in front of the stock'), tg('stock', 'Stock'), tg('part', 'Finished part'), tg('fixture', 'Fixture'), tg('tool', 'Tool and holder'), tg('table', 'Table'), tg('zeros', 'Program zeros'),
     c.p.machine.type === 'HMC' ? tg('machineView', 'Turn the table with B (machine view)') : null);
   add(h('h2', {}, 'Moves'), check('Feed moves (solid)', f.feeds, v => { f.feeds = v; fc(); }), check('Rapids (dashed)', f.rapids, v => { f.rapids = v; fc(); }));
   const group = <T,>(title: string, items: [T, string, string?][], hidden: Set<T>) => {
@@ -251,10 +266,10 @@ function show(c: Ctx, add: Add) {
       ...items.map(([k, l, col]) => check(l, !hidden.has(k), v => { if (v) hidden.delete(k); else hidden.add(k); fc(); }, col)));
   };
   const uniq = <T,>(g: (m: Ctx['res']['moves'][0]) => T) => [...new Set(c.res.moves.filter(m => m.kind === 'feed' || m.kind === 'rapid').map(g))];
-  group('Tool', uniq(m => m.tool).map(t => [t, t ? `T${t} ${c.p.tools.find(x => x.num === t)?.name ?? '(not in table)'}` : 'Before the first tool', toolColor(t, c.p.tools)]), f.tools);
+  group('Tool', uniq(m => m.tool).map(t => [t, t ? c.simple ? `T${t}` : `T${t} ${c.p.tools.find(x => x.num === t)?.name ?? '(not in table)'}` : 'Before the first tool', c.color(t)]), f.tools);
   group('Operation', uniq(m => m.op).map(o => [o, c.res.operations[o]?.name ?? '']), f.ops);
   group('Work offset', uniq(m => m.wcs).map(x => [x, x]), f.wcs);
-  if (c.p.machine.type === 'HMC') group('B angle', uniq(moveB).sort((a, b) => a - b).map(b => [b, `B${b}`]), f.bs);
+  if (c.geo.machine.type === 'HMC') group('B angle', uniq(moveB).sort((a, b) => a - b).map(b => [b, `B${b}`]), f.bs);
   if (c.res.moves.some(m => m.unverified)) add(h('p', { class: 'hint', style: `margin-top:12px;color:${UNVERIFIED}` }, 'Magenta: position not verified, see Checks.'));
 }
 
