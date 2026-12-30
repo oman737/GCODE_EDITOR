@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Mill Check
+title ChipHawk
 cd /d "%~dp0"
 set "URL=http://127.0.0.1:4173"
 
@@ -11,7 +11,7 @@ if not exist "package.json" (
 )
 
 rem Already running: just open it.
-curl -s "%URL%" 2>nul | findstr /c:"Mill Check" >nul
+curl -s "%URL%" 2>nul | findstr /c:"ChipHawk" >nul
 if not errorlevel 1 (
   start "" "%URL%"
   exit /b 0
@@ -48,7 +48,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo Mill Check is starting in your browser at %URL%
+echo ChipHawk is starting in your browser at %URL%
 echo Keep this window open while you use it. Close it to stop.
 echo.
 call npm run preview -- --open --strictPort

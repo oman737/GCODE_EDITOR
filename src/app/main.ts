@@ -19,6 +19,7 @@ import { SimClient } from './simClient';
 import type { FromWorker } from '../worker/sim.worker';
 import { SAMPLES } from '../samples';
 
+// Storage keys keep the app's first name so that saved settings survive the rename.
 const STORE = 'mill-check-project';
 const MODE = 'mill-check-mode';
 const SPEEDS = [0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 1000];
@@ -79,11 +80,11 @@ class App implements Ctx {
     const sample = h('select', { 'aria-label': 'Open a sample' }, h('option', { value: '' }, 'Samples'), ...SAMPLES.map((s, i) => h('option', { value: i }, s.name)));
     sample.className = 'full-only';
     sample.onchange = () => { if (sample.value !== '' && this.mayDiscard()) this.load(SAMPLES[+sample.value].make()); sample.value = ''; };
-    const top = h('header', {}, h('h1', {}, 'Mill Check'), e.mode = h('div', { class: 'seg' }),
+    const top = h('header', {}, h('h1', {}, 'ChipHawk'), e.mode = h('div', { class: 'seg' }),
       btn('Open program', async () => this.openFiles(await pickFiles('.nc,.tap,.txt,.cnc,.ngc,.eia,.min,.mpf,.ptp,*', true)), 'main', 'Several files may be chosen; the first is the main program, the others are searched for subprograms'),
       e.savebtn = btn('Save program', () => this.saveProgram(), 'simple-only', 'Saves the G-code exactly as shown in the editor'),
       sample, btn('Open project', async () => { const [f] = await pickFiles('.json'); if (f && this.mayDiscard()) this.openProject(await f.text()); }, 'full-only'),
-      btn('Save project', () => download('mill-check-project.json', serialize(this.p), 'application/json'), 'full-only', 'Program, setup, tools, offsets and STL files in one file on your disk'),
+      btn('Save project', () => download('chiphawk-project.json', serialize(this.p), 'application/json'), 'full-only', 'Program, setup, tools, offsets and STL files in one file on your disk'),
       e.unit = btn('Show inch', () => { this.inch = !this.inch; this.el.unit.textContent = this.inch ? 'Show mm' : 'Show inch'; this.render(); this.drawDro(); this.drawSection(); }, 'full-only'),
       h('span', { class: 'gap' }), e.simbtn = btn('Cutting simulation: off', () => this.setSim(!this.sim.on)), e.status = h('button', { class: 'status', onclick: () => this.setTab('Checks') }));
     const left = h('section', { class: 'left' }, e.files = h('div', { class: 'files', role: 'tablist' }), e.code = h('div', { class: 'codebox' }), e.dro = h('div', { class: 'dro' }));

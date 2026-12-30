@@ -1,4 +1,4 @@
-# Mill Check
+# ChipHawk
 
 Toolpath viewer and material removal simulator for vertical (VMC) and horizontal (HMC) machining centers. It reads Fanuc-style G-code and runs in a desktop browser on your own computer. Nothing is uploaded: there is no server part, and the built app carries a content security policy that blocks connections to anywhere else.
 

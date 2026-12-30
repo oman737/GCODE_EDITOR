@@ -1,5 +1,5 @@
 {
-  "name": "mill-check",
+  "name": "chiphawk",
   "private": true,
   "version": "1.0.0",
   "description": "Local CNC milling toolpath viewer and material removal simulator (VMC / HMC, Fanuc-style code)",
