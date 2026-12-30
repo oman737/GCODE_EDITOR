@@ -116,7 +116,15 @@ class App implements Ctx {
     const first = this.res.moves.find(m => m.unverified);
     this.el.note.replaceChildren(
       ...(first ? [h('div', { class: 'note bad' }, `Not trustworthy from line ${first.line}: an earlier block was not executed. `, h('button', { onclick: () => this.setTab('Checks') }, 'See why'))] : []),
+      ...(!first && this.pathMissesStock() ? [h('div', { class: 'note bad' }, 'The cutting path does not reach the stock. ', h('button', { onclick: () => this.setTab('Offsets') }, 'Set the work offset'))] : []),
       h('div', { class: 'note' }, 'Not a substitute for a dry run. ', h('button', { onclick: () => this.setTab('Not checked') }, 'What this does not check')));
+  }
+  /** True when no feed move comes near the stock, which nearly always means a work offset is not set. */
+  private pathMissesStock(): boolean {
+    const st = placedStock(this.p); if (!st) return false;
+    const b = bounds(st), g = this.geo, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], R = Math.max(1, ...this.p.tools.map(t => t.diameter / 2));
+    g.moves.forEach((m, i) => { if (m.kind === 'feed') for (let v = g.first[i] * 3; v < g.first[i + 1] * 3; v++) { const k = v % 3, x = g.xyz[v]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; } });
+    return lo[0] !== Infinity && [0, 1, 2].some(k => lo[k] > b.max[k] + R || hi[k] < b.min[k] - R);
   }
   private drawSection() {
     const s = this.section, k = 'xyz'.indexOf(s.axis), st = placedStock(this.p), b = st ? bounds(st) : { min: [-100, -100, -100], max: [100, 100, 100] };
@@ -160,7 +168,7 @@ class App implements Ctx {
     clearTimeout(this.timer[what]);
     this.timer[what] = window.setTimeout(() => {
       if (what === 'program') { this.reparse(); if (this.tab === 'Checks' || this.tab === 'Show') this.render(); else this.drawStatus(); }
-      else if (what === 'statics') { this.statics(); this.drawSection(); if (this.tab === 'Stock') this.render(); }
+      else if (what === 'statics') { this.statics(); this.drawSection(); if (this.tab === 'Stock') this.render(); else this.drawStatus(); }
       this.resetSim();
     }, 120);
     this.save();

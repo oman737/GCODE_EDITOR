@@ -64,6 +64,7 @@ class Interpreter {
   private retractR = false;
   private feedWord = 0;
   private rpm = 0;
+  private unitsSet = false;
   private spindle: -1 | 0 | 1 = 0;
   private tool = 0; private nextTool: number | null = null;
   private wcs = 'G54';
@@ -90,6 +91,7 @@ class Interpreter {
     for (const t of input.tools) this.tools.set(t.num, t);
     this.lines = input.files.map(f => f.text.split(/\r\n|\n|\r/));
     this.inch = this.mc.powerOnUnits === 'inch';
+    this.tool = this.mc.startTool; this.spindle = this.mc.startSpindle ? 1 : 0;
     this.mu = { ...this.mc.home }; this.m = { ...this.mc.home };
   }
 
@@ -143,6 +145,12 @@ class Interpreter {
       }
       if (this.comp) this.flushComp(false, 'Program ended');
     }
+    const cuts = this.moves.filter(m => m.kind === 'feed' && !m.noCut), at = (m: Move) => ({ file: m.file, line: m.line });
+    if (this.moves.length && !this.unitsSet) this.diag('warning', 'UNITS', `The program never sets G20 or G21. It is read in ${this.inch ? 'inches' : 'millimetres'} (Setup > Control > Units at power-on)`, at(this.moves[0]));
+    const bare = cuts.find(m => m.tool === 0);
+    if (bare) this.diag('warning', 'TOOL', 'Cutting with no T and M6 before it, so nothing can be cut or checked. Choose the tool in Setup > At program start', at(bare));
+    const still = cuts.find(m => m.spindle === 0);
+    if (still) this.diag('warning', 'SPINDLE', 'Feed move with the spindle stopped: no M3 or M4 before it. If it is already turning when this program starts, say so in Setup > At program start', at(still));
     if (this.noDot) {
       const { n, file, line, text } = this.noDot;
       this.diag('warning', 'DECIMAL', `${n} value(s) have no decimal point, first here: ${text}. Read as ${this.mc.noDecimal === 'units' ? 'whole mm / inch / degrees' : 'least increments (0.001 mm, 0.0001 in, 0.001 deg)'}; check this matches your control (Setup > Control)`, { file, line });
@@ -328,6 +336,7 @@ class Interpreter {
     // --- modal codes
     const has = (g: number) => gs.includes(g);
     if (has(20) && has(21)) return skip('G20 and G21 in one block', 'error', 'G20');
+    if (has(20) || has(21)) this.unitsSet = true;
     if (has(20)) this.inch = true;
     if (has(21)) this.inch = false;
     if (has(90)) this.inc = false;

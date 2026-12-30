@@ -17,6 +17,8 @@
   },
   "rapidPath": "dogleg",
   "toolChangeZ": "home",
+  "startTool": 0,
+  "startSpindle": false,
   "powerOnUnits": "mm",
   "noDecimal": "units",
   "g73Retract": 0.5,

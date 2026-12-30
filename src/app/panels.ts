@@ -98,6 +98,8 @@ function setup(c: Ctx, add: Add) {
     grid(2, field('Diameter', n(m.spindleNose, 'diameter', true, 0)), field('Length', n(m.spindleNose, 'length', true, 0))));
   add(h('h2', {}, 'Rapids and time'), grid(hmc ? 4 : 3, field(`X ${unit(c)}/min`, n(m.rapid, 'x', true, 1)), field('Y', n(m.rapid, 'y', true, 1)), field('Z', n(m.rapid, 'z', true, 1)), hmc ? field('B deg/min', n(m.rapid, 'b', false, 1)) : null),
     grid(1, field('Tool change, seconds', n(m, 'toolChangeTime', false, 0)), field('Rapid path', select(m.rapidPath, [['dogleg', 'Dogleg: each axis at full rate (Fanuc default)'], ['linear', 'Straight line']], v => { m.rapidPath = v; ch(); }))));
+  add(h('h2', {}, 'At program start'), grid(1, field('Tool already in the spindle', select(String(m.startTool), [['0', 'None'], ...c.p.tools.map(t => [String(t.num), `T${t.num} ${t.name}`] as [string, string])], v => { m.startTool = +v; ch(); }))),
+    check('Spindle already turning (M3)', m.startSpindle, v => { m.startSpindle = v; ch(); }));
   add(h('h2', {}, 'Control'), grid(1,
     field('M6 first sends Z to', select(m.toolChangeZ, [['home', 'G28 position'], ['ref2', 'G30 position'], ['none', 'Nowhere (stays put)']], v => { m.toolChangeZ = v; ch(); })),
     field('Numbers with no decimal point', select(m.noDecimal, [['units', 'X100 = 100 mm or inch'], ['increment', 'X100 = 0.100 mm or 0.0100 in']], v => { m.noDecimal = v; ch(); })),

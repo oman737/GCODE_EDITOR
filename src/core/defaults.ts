@@ -4,7 +4,7 @@ export const pos = (x = 0, y = 0, z = 0, b = 0): Pos => ({ x, y, z, b });
 
 const common = {
   bDirection: 'cw', bRollover: 'shortest', home: pos(), rapidPath: 'dogleg', toolChangeZ: 'home',
-  powerOnUnits: 'mm', noDecimal: 'units', g73Retract: 0.5, g83Clearance: 0.5, boreShift: '+X',
+  startTool: 0, startSpindle: false, powerOnUnits: 'mm', noDecimal: 'units', g73Retract: 0.5, g83Clearance: 0.5, boreShift: '+X',
   blockSkip: false, arcRadiusTolerance: 0.02,
 } as const;
 

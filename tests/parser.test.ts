@@ -246,3 +246,16 @@ describe('B axis words (HMC)', () => {
     expect(b('G0 B350.\nB10.')).toBe(10);
   });
 });
+
+describe('program without its own set-up codes', () => {
+  const code = 'G54\nG0 X1.\nG43 H1 Z1.\nG1 X2. F10.\nM30';
+  it('warns about missing units, tool and spindle', () => {
+    expect(codes(code)).toEqual(['warning:UNITS@2', 'warning:TOOL@4', 'warning:SPINDLE@4']);
+  });
+  it('takes tool, spindle and units from Setup', () => {
+    const r = run(code, { machine: { startTool: 1, startSpindle: true, powerOnUnits: 'inch' } });
+    expect(r.diagnostics.map(d => d.code)).toEqual(['UNITS']);
+    expect([r.moves[0].tool, r.moves[0].spindle, r.units]).toEqual([1, 1, 'inch']);
+    expect(end(r.moves[2]).x).toBeCloseTo(50.8);
+  });
+});

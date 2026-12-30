@@ -25,6 +25,9 @@ export interface MachineConfig {
   toolChangeZ: 'home' | 'ref2' | 'none';
   toolChangeTime: number;
   spindleNose: { diameter: number; length: number };
+  /** Tool already in the spindle, and whether it is turning, when the program starts. 0 = no tool. */
+  startTool: number;
+  startSpindle: boolean;
   powerOnUnits: 'mm' | 'inch';
   /** Meaning of X100 with no decimal point: 100 units, or 100 least increments. */
   noDecimal: 'units' | 'increment';

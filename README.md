@@ -32,8 +32,9 @@ Pick a program from **Samples** to see everything working, then:
 2. **Setup**: VMC or HMC, travel limits, table, B centre and direction, and how your control reads numbers without a decimal point.
 3. **Tools**: diameter, corner radius, flute length, stickout, holder. H and D default to the real length and radius.
 4. **Stock**: block, cylinder or STL, its place on the table, and optional part and fixture STL.
-5. **Offsets**: type them in, or let the app work one out from the stock face.
-6. **Checks**: unsupported codes, over-travel, collisions. Click an entry to go to its line.
+5. For a program with no T, M6, M3 or G20/G21, set the tool, spindle and units it relies on in **Setup** (At program start, and Control).
+6. **Offsets**: type them in, or let the app work one out from the stock face.
+7. **Checks**: unsupported codes, over-travel, collisions. Click an entry to go to its line.
 
 **Save project** puts program, setup and STL files in one file on your disk.
 
